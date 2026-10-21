@@ -1,12 +1,16 @@
 # Assets Wealth Investor Agentic System
 
-This repository is organized so every team member can work on a separate part of
-the project without mixing files or duplicating responsibilities.
+This repository uses a team-oriented structure for building the Assets Wealth
+Investor Agentic System. Each agent has a clear owner and workspace, while shared
+components remain separate and easy to review.
 
 ## File structure
 
 ```text
 Assets-Wealth-Investor-Agentic-System/
+|-- .env.example
+|-- .gitignore
+|-- README.md
 |-- configs/
 |-- data/
 |   |-- external/
@@ -20,15 +24,11 @@ Assets-Wealth-Investor-Agentic-System/
 |-- src/
 |   `-- wealth_investor/
 |       |-- agents/
-|       |   |-- analysis_agent/
 |       |   |-- data_agent/
+|       |   |-- analysis_agent/
 |       |   |-- decision_agent/
 |       |   `-- safety_guard/
-|       |-- analysis/
 |       |-- app/
-|       |-- data/
-|       |   `-- providers/
-|       |-- llm/
 |       |-- pipeline/
 |       |-- portfolio/
 |       |-- reporting/
@@ -37,18 +37,20 @@ Assets-Wealth-Investor-Agentic-System/
     |-- fixtures/
     |-- integration/
     `-- unit/
-        |-- analysis_agent/
         |-- data_agent/
+        |-- analysis_agent/
         |-- decision_agent/
-        `-- safety_guard/
+        |-- safety_guard/
+        `-- portfolio/
 ```
 
 ## Folder explanation
 
 ### `configs/`
 
-Stores project configuration files, such as asset lists, date ranges, model
-settings, and application options. API keys and passwords must not be stored here.
+Contains project configuration, including asset lists, date ranges, model options,
+and default user safety rules. API keys belong only in a local `.env` file created
+from `.env.example`; never place them in a committed configuration file.
 
 ### `data/`
 
@@ -57,68 +59,71 @@ Stores datasets according to their processing stage:
 - `raw/`: original data exactly as collected from its source.
 - `interim/`: partially cleaned or transformed data.
 - `processed/`: final datasets ready for analysis or model training.
-- `external/`: data supplied manually or collected from external references.
+- `external/`: externally maintained reference data, such as published bank
+  interest rates.
 
 ### `docs/`
 
-Contains project documentation, architecture decisions, data definitions, meeting
-notes, and final technical explanations.
+Contains project documentation, architecture decisions, data definitions, diagrams,
+meeting notes, and report material.
 
 ### `models/`
 
-Stores trained machine-learning model files and related model artifacts.
+Contains trained machine-learning models and related model artifacts.
 
 ### `notebooks/`
 
 Contains Jupyter notebooks used for exploration, experiments, charts, and model
-comparison. Reusable project work should later be moved into `src/`.
+comparison. Reusable project work should later be moved into the appropriate
+folder under `src/wealth_investor/`.
 
 ### `scripts/`
 
-Contains small scripts for repeatable project tasks, such as preparing data,
-training a model, running an evaluation, or generating a report.
+Contains command-line entry points for repeatable tasks. Scripts only call code
+from `src/` and contain no project logic.
 
 ### `src/wealth_investor/`
 
-Contains the main project implementation. Each area has one clear responsibility.
+Contains the main project implementation.
 
 #### `agents/`
 
-The four main team workspaces:
+All code belonging to an agent, including its helpers, lives inside that agent's
+folder.
 
-- `data_agent/`: collects and prepares market, exchange-rate, bank-rate, and news data.
-- `analysis_agent/`: calculates features, expected returns, and risk scores.
-- `decision_agent/`: creates portfolio allocation proposals and decision explanations.
-- `safety_guard/`: checks every proposed action against the user's limits and rules.
+| Folder | Owner | Responsibility |
+| --- | --- | --- |
+| `data_agent/` | Person 1 | Data providers, cleaning, and sentiment analysis |
+| `analysis_agent/` | Person 2 | Features, ML training and prediction, and risk analysis |
+| `decision_agent/` | Person 3 | LLM goal parsing, prompts, allocation, and explanations |
+| `safety_guard/` | Person 4 | Rule checks and approve-or-block decisions |
 
 #### Supporting folders
 
-- `analysis/`: shared feature engineering, forecasting, and risk-analysis work.
-- `app/`: the user interface and application entry point.
-- `data/providers/`: connections to financial data sources and APIs.
-- `llm/`: goal-understanding and explanation components that use a language model.
-- `pipeline/`: connects the agents and controls their execution order.
-- `portfolio/`: portfolio allocation, holdings, transactions, and backtesting work.
-- `reporting/`: performance metrics, charts, summaries, and exported results.
-- `shared/`: common schemas, constants, settings, and utilities used by multiple areas.
+- `app/`: Streamlit UI only, with no project logic.
+- `pipeline/`: connects the agents, controls the block-to-revise loop, and halts
+  processing when the stop-loss is triggered.
+- `portfolio/`: Person 4's portfolio state, simulator, backtester, and baselines.
+- `reporting/`: ROI, drawdown, volatility, RMSE/MAE, and charts.
+- `shared/`: Pydantic schemas exchanged between agents, settings, and constants.
 
 ### `tests/`
 
-Keeps testing files separate from the main implementation:
-
-- `unit/`: tests each agent independently.
-- `integration/`: tests that multiple project components work together.
-- `fixtures/`: small sample datasets shared by tests.
+- `unit/`: tests each agent and the portfolio simulator independently.
+- `integration/`: includes a full pipeline run that checks no user rule is ever
+  broken.
+- `fixtures/`: contains sample data and an example user profile for tests.
 
 ## Team rules
 
 1. Add implementation files only inside the appropriate `src/wealth_investor/` folder.
-2. Keep each agent's work inside its assigned agent folder.
-3. Put shared definitions in `shared/` instead of copying them between agents.
-4. Keep original, cleaned, and processed datasets in their matching data folders.
-5. Add tests under the matching folder in `tests/`.
-6. Do not commit API keys, passwords, large datasets, or personal environment files.
-7. Discuss changes to shared folders before merging them into `main`.
+2. Keep each agent's work inside its assigned agent folder. Do not create separate top-level folders for code that belongs to one agent.
+3. If code is needed by more than one agent, put it in `shared/` instead of copying it between agents.
+4. Agents exchange data only through the schemas defined in `shared/`.
+5. Keep original, cleaned, and processed datasets in their matching data folders.
+6. Add tests under the matching folder in `tests/`.
+7. Do not commit API keys, passwords, large datasets, or personal environment files.
+8. Discuss changes to `shared/`, `pipeline/`, or the folder structure before merging them into `main`.
 
-Empty directories contain `.gitkeep` placeholder files so Git can track the
-structure before implementation begins.
+Empty folders contain `.gitkeep` placeholder files so Git can track the structure
+before implementation begins.
