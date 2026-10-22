@@ -127,3 +127,12 @@ folder.
 
 Empty folders contain `.gitkeep` placeholder files so Git can track the structure
 before implementation begins.
+
+## Current progress
+
+### Step 1: Data collection proof of concept
+
+The Data Agent proof of concept is the first implemented project step. It downloads
+four historical Yahoo Finance series for 2024 and produces raw and processed CSV
+datasets. See `src/wealth_investor/agents/data_agent/README.md` for installation,
+usage, outputs, and current limitations.
