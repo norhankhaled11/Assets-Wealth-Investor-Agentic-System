@@ -136,3 +136,25 @@ The Data Agent proof of concept is the first implemented project step. It downlo
 four historical Yahoo Finance series for 2024 and produces raw and processed CSV
 datasets. See `src/wealth_investor/agents/data_agent/README.md` for installation,
 usage, outputs, and current limitations.
+
+
+
+
+
+ Run the Data Agent
+.\.venv\Scripts\python.exe src\wealth_investor\agents\data_agent\collect_market_data.py
+
+Show how many records were collected
+Import-Csv data\raw\yahoo_finance_poc_2024.csv |
+    Group-Object symbol |
+    Select-Object Name, Count
+
+  Show the raw data
+Get-Content data\raw\yahoo_finance_poc_2024.csv -TotalCount 6
+
+Show the processed data
+Get-Content data\processed\market_data_poc_2024.csv -TotalCount 6
+
+Run the test
+.\.venv\Scripts\python.exe -m pytest tests\unit\data_agent\test_collect_market_data.py -q
+this automated test confirms that returns are calculated separately and correctly for each asset
