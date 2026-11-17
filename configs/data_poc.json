@@ -3,6 +3,8 @@
   "end_date": "2025-01-01",
   "raw_output": "data/raw/yahoo_finance_poc_2024.csv",
   "processed_output": "data/processed/market_data_poc_2024.csv",
+  "quality_report_output": "data/processed/market_data_quality_report.json",
+  "fail_on_asset_error": true,
   "assets": [
     {
       "symbol": "COMI.CA",
