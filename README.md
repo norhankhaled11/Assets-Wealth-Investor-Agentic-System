@@ -133,28 +133,60 @@ before implementation begins.
 ### Step 1: Data collection proof of concept
 
 The Data Agent proof of concept is the first implemented project step. It downloads
-four historical Yahoo Finance series for 2024 and produces raw and processed CSV
-datasets. See `src/wealth_investor/agents/data_agent/README.md` for installation,
-usage, outputs, and current limitations.
+four historical Yahoo Finance series for 2024, validates and cleans the records,
+calculates daily returns for each asset independently, and writes raw and processed
+CSV datasets plus a data-quality report.
 
+The configured series are:
 
+- Commercial International Bank Egypt (`COMI.CA`)
+- Elsewedy Electric (`SWDY.CA`)
+- Vanguard Real Estate ETF (`VNQ`), used as a property-fund proxy
+- the USD/EGP exchange rate (`USDEGP=X`)
 
+### Quick start
 
+Run these commands from the repository root in PowerShell:
 
- Run the Data Agent
-.\.venv\Scripts\python.exe src\wealth_investor\agents\data_agent\collect_market_data.py
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r src\wealth_investor\agents\data_agent\requirements.txt
+python src\wealth_investor\agents\data_agent\collect_market_data.py
+```
 
-Show how many records were collected
+The run creates these ignored, reproducible outputs:
+
+- `data/raw/yahoo_finance_poc_2024.csv`
+- `data/processed/market_data_poc_2024.csv`
+- `data/processed/market_data_quality_report.json`
+
+To inspect the results in PowerShell:
+
+```powershell
+# Show the number of collected records per asset.
 Import-Csv data\raw\yahoo_finance_poc_2024.csv |
     Group-Object symbol |
     Select-Object Name, Count
 
-  Show the raw data
+# Preview the raw and processed datasets.
 Get-Content data\raw\yahoo_finance_poc_2024.csv -TotalCount 6
-
-Show the processed data
 Get-Content data\processed\market_data_poc_2024.csv -TotalCount 6
 
-Run the test
-.\.venv\Scripts\python.exe -m pytest tests\unit\data_agent\test_collect_market_data.py -q
-this automated test confirms that returns are calculated separately and correctly for each asset
+# Review the data-quality report.
+Get-Content data\processed\market_data_quality_report.json
+```
+
+### Tests
+
+Install `pytest` if it is not already available, then run the Data Agent unit tests:
+
+```powershell
+python -m pip install pytest
+python -m pytest tests\unit\data_agent\test_collect_market_data.py -q
+```
+
+The tests verify configuration validation, invalid-row rejection, per-asset return
+calculation, output generation, quality reporting, and partial provider failures.
+For configuration details, the Python API, and current limitations, see the
+[Data Agent documentation](src/wealth_investor/agents/data_agent/README.md).
