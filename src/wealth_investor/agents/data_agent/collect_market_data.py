@@ -19,6 +19,33 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+try:
+    from .supplemental_data import (
+        BankSavingsRate,
+        BanqueMisrPdfSavingsRateProvider,
+        CompanyNewsProvider,
+        ConfiguredSavingsRateProvider,
+        FinancialNews,
+        FinnhubCompanyNewsProvider,
+        SavingsRateProvider,
+        SentimentAnalyzer,
+        VaderHeadlineSentiment,
+        normalize_news,
+    )
+except ImportError:  # Support direct execution of this file.
+    from supplemental_data import (
+        BankSavingsRate,
+        BanqueMisrPdfSavingsRateProvider,
+        CompanyNewsProvider,
+        ConfiguredSavingsRateProvider,
+        FinancialNews,
+        FinnhubCompanyNewsProvider,
+        SavingsRateProvider,
+        SentimentAnalyzer,
+        VaderHeadlineSentiment,
+        normalize_news,
+    )
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_CONFIG = REPOSITORY_ROOT / "configs" / "data_live.json"
@@ -84,6 +111,42 @@ def load_config(path: Path) -> dict[str, Any]:
     config["api_key_env"] = str(config.get("api_key_env", "FINNHUB_API_KEY"))
     if not config["api_key_env"].strip():
         raise ValueError("api_key_env cannot be empty")
+    config["news_enabled"] = config.get("news_enabled", False)
+    if not isinstance(config["news_enabled"], bool):
+        raise ValueError("news_enabled must be true or false")
+    configured_news_symbols = config.get("news_symbols", [])
+    if not isinstance(configured_news_symbols, list):
+        raise ValueError("news_symbols must be a list")
+    config["news_symbols"] = tuple(
+        str(symbol).strip().upper()
+        for symbol in configured_news_symbols
+        if str(symbol).strip()
+    )
+    if config["news_enabled"] and not config["news_symbols"]:
+        raise ValueError("news_symbols cannot be empty when news is enabled")
+    unknown_news_symbols = set(config["news_symbols"]) - symbols
+    if unknown_news_symbols:
+        raise ValueError(
+            f"news_symbols are not configured assets: {sorted(unknown_news_symbols)}"
+        )
+    config["news_poll_seconds"] = _parse_positive_int(
+        config.get("news_poll_seconds", 900), "news_poll_seconds"
+    )
+    config["news_lookback_days"] = _parse_positive_int(
+        config.get("news_lookback_days", 2), "news_lookback_days"
+    )
+    bank_rates_path = config.get("bank_rates_path")
+    config["bank_rates_path"] = (
+        str(bank_rates_path).strip() if bank_rates_path is not None else None
+    )
+    bank_rates_url = config.get("bank_rates_url")
+    config["bank_rates_url"] = (
+        str(bank_rates_url).strip() if bank_rates_url is not None else None
+    )
+    config["bank_rate_refresh_seconds"] = _parse_positive_int(
+        config.get("bank_rate_refresh_seconds", 86400),
+        "bank_rate_refresh_seconds",
+    )
     return config
 
 
@@ -92,7 +155,7 @@ def _repository_path(repository_root: Path, configured_path: str) -> Path:
     try:
         path.relative_to(repository_root.resolve())
     except ValueError as error:
-        raise ValueError(f"Database path must stay inside the repository: {path}") from error
+        raise ValueError(f"Configured path must stay inside the repository: {path}") from error
     return path
 
 
@@ -373,8 +436,58 @@ class LiveMarketStore:
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (symbol, interval_seconds, window_start, source)
             );
+            CREATE TABLE IF NOT EXISTS financial_news (
+                news_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                headline TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                source TEXT NOT NULL,
+                url TEXT NOT NULL,
+                published_at TEXT NOT NULL,
+                sentiment_label TEXT NOT NULL CHECK (
+                    sentiment_label IN ('positive', 'neutral', 'negative')
+                ),
+                sentiment_score REAL NOT NULL CHECK (
+                    sentiment_score BETWEEN -1 AND 1
+                ),
+                collected_at TEXT NOT NULL,
+                PRIMARY KEY (news_id, symbol),
+                FOREIGN KEY (symbol) REFERENCES assets(symbol)
+            );
+            CREATE INDEX IF NOT EXISTS idx_financial_news_symbol_time
+                ON financial_news(symbol, published_at);
+            CREATE TABLE IF NOT EXISTS bank_savings_rates (
+                product_key TEXT PRIMARY KEY,
+                bank_name TEXT NOT NULL,
+                product_name TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                annual_rate REAL NOT NULL CHECK (
+                    annual_rate BETWEEN 0 AND 1
+                ),
+                minimum_balance REAL NOT NULL CHECK (minimum_balance >= 0),
+                maximum_balance REAL,
+                interest_frequency TEXT NOT NULL,
+                effective_date TEXT NOT NULL,
+                source TEXT NOT NULL,
+                collected_at TEXT NOT NULL
+            );
             """
         )
+        savings_columns = {
+            row[1]
+            for row in self.connection.execute(
+                "PRAGMA table_info(bank_savings_rates)"
+            ).fetchall()
+        }
+        if "maximum_balance" not in savings_columns:
+            self.connection.execute(
+                "ALTER TABLE bank_savings_rates ADD COLUMN maximum_balance REAL"
+            )
+        if "interest_frequency" not in savings_columns:
+            self.connection.execute(
+                "ALTER TABLE bank_savings_rates "
+                "ADD COLUMN interest_frequency TEXT NOT NULL DEFAULT 'unspecified'"
+            )
         self.connection.commit()
 
     def upsert_assets(self, assets: list[dict[str, str]]) -> None:
@@ -457,6 +570,71 @@ class LiveMarketStore:
             ],
         )
 
+    def insert_news(self, articles: list[FinancialNews]) -> int:
+        inserted = 0
+        for article in articles:
+            cursor = self.connection.execute(
+                """
+                INSERT OR IGNORE INTO financial_news (
+                    news_id, symbol, headline, summary, source, url,
+                    published_at, sentiment_label, sentiment_score, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    article.news_id,
+                    article.symbol,
+                    article.headline,
+                    article.summary,
+                    article.source,
+                    article.url,
+                    article.published_at.isoformat(),
+                    article.sentiment_label,
+                    article.sentiment_score,
+                    article.collected_at.isoformat(),
+                ),
+            )
+            inserted += int(cursor.rowcount == 1)
+        return inserted
+
+    def upsert_savings_rates(self, rates: list[BankSavingsRate]) -> int:
+        self.connection.executemany(
+            """
+            INSERT INTO bank_savings_rates (
+                product_key, bank_name, product_name, currency, annual_rate,
+                minimum_balance, maximum_balance, interest_frequency,
+                effective_date, source, collected_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_key) DO UPDATE SET
+                bank_name=excluded.bank_name,
+                product_name=excluded.product_name,
+                currency=excluded.currency,
+                annual_rate=excluded.annual_rate,
+                minimum_balance=excluded.minimum_balance,
+                maximum_balance=excluded.maximum_balance,
+                interest_frequency=excluded.interest_frequency,
+                effective_date=excluded.effective_date,
+                source=excluded.source,
+                collected_at=excluded.collected_at
+            """,
+            [
+                (
+                    rate.product_key,
+                    rate.bank_name,
+                    rate.product_name,
+                    rate.currency,
+                    rate.annual_rate,
+                    rate.minimum_balance,
+                    rate.maximum_balance,
+                    rate.interest_frequency,
+                    rate.effective_date.isoformat(),
+                    rate.source,
+                    rate.collected_at.isoformat(),
+                )
+                for rate in rates
+            ],
+        )
+        return len(rates)
+
     def commit(self) -> None:
         self.connection.commit()
 
@@ -480,10 +658,102 @@ class DataAgent:
     def __init__(
         self,
         provider: LiveMarketDataProvider | None = None,
+        news_provider: CompanyNewsProvider | None = None,
+        sentiment_analyzer: SentimentAnalyzer | None = None,
+        savings_rate_provider: SavingsRateProvider | None = None,
         repository_root: Path = REPOSITORY_ROOT,
     ) -> None:
         self.provider = provider
+        self.news_provider = news_provider
+        self.sentiment_analyzer = sentiment_analyzer
+        self.savings_rate_provider = savings_rate_provider
         self.repository_root = repository_root.resolve()
+
+    async def _run_supplemental_collectors(
+        self,
+        config: dict[str, Any],
+        store: LiveMarketStore,
+        stop_event: asyncio.Event,
+        api_key: str,
+    ) -> None:
+        news_provider = self.news_provider
+        analyzer = self.sentiment_analyzer
+        if config["news_enabled"]:
+            news_provider = news_provider or FinnhubCompanyNewsProvider(api_key)
+            analyzer = analyzer or VaderHeadlineSentiment()
+
+        savings_provider = self.savings_rate_provider
+        rates_path = None
+        if config["bank_rates_path"]:
+            rates_path = _repository_path(
+                self.repository_root, config["bank_rates_path"]
+            )
+        if savings_provider is None and config["bank_rates_url"]:
+            savings_provider = BanqueMisrPdfSavingsRateProvider(
+                config["bank_rates_url"], fallback_path=rates_path
+            )
+        elif savings_provider is None and rates_path is not None:
+            savings_provider = ConfiguredSavingsRateProvider(rates_path)
+
+        next_news_collection = utc_now()
+        next_savings_collection = utc_now()
+        while not stop_event.is_set():
+            now = utc_now()
+            if news_provider is not None and analyzer is not None:
+                if now >= next_news_collection:
+                    try:
+                        start_date = (
+                            now - timedelta(days=config["news_lookback_days"])
+                        ).date()
+                        raw_articles = await asyncio.to_thread(
+                            news_provider.fetch,
+                            config["news_symbols"],
+                            start_date,
+                            now.date(),
+                        )
+                        articles: list[FinancialNews] = []
+                        for symbol, raw in raw_articles:
+                            try:
+                                articles.append(
+                                    normalize_news(symbol, raw, analyzer, utc_now())
+                                )
+                            except ValueError:
+                                continue
+                        inserted = store.insert_news(articles)
+                        store.commit()
+                        print(
+                            f"News collection stored {inserted} new articles "
+                            f"from {len(raw_articles)} received"
+                        )
+                    except Exception as error:
+                        safe_error = str(error).replace(api_key, "***")
+                        print(f"News collection failed: {safe_error}")
+                    next_news_collection = now + timedelta(
+                        seconds=config["news_poll_seconds"]
+                    )
+
+            if savings_provider is not None and now >= next_savings_collection:
+                try:
+                    rates = await asyncio.to_thread(savings_provider.fetch)
+                    stored = store.upsert_savings_rates(rates)
+                    store.commit()
+                    fetch_mode = getattr(
+                        savings_provider, "last_fetch_mode", "configured_provider"
+                    )
+                    print(
+                        f"Savings-rate collection stored {stored} USD products "
+                        f"using {fetch_mode}"
+                    )
+                except Exception as error:
+                    print(f"Savings-rate collection failed: {error}")
+                next_savings_collection = now + timedelta(
+                    seconds=config["bank_rate_refresh_seconds"]
+                )
+
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
 
     async def run(
         self,
@@ -496,12 +766,17 @@ class DataAgent:
             self.repository_root, str(config["database_path"])
         )
         provider = self.provider
-        if provider is None:
+        api_key = ""
+        needs_api_key = provider is None or (
+            config["news_enabled"] and self.news_provider is None
+        )
+        if needs_api_key:
             api_key = load_api_key(self.repository_root, config["api_key_env"])
             if not api_key:
                 raise RuntimeError(
                     f"Set {config['api_key_env']} before starting the live Data Agent"
                 )
+        if provider is None:
             provider = FinnhubWebSocketProvider(
                 api_key,
                 receive_timeout_seconds=config["receive_timeout_seconds"],
@@ -513,6 +788,9 @@ class DataAgent:
         aggregator = BarAggregator(config["aggregation_seconds"])
         store = LiveMarketStore(database_path)
         store.upsert_assets(config["assets"])
+        supplemental_task = asyncio.create_task(
+            self._run_supplemental_collectors(config, store, stop, api_key)
+        )
         trades_received = 0
         duplicates = 0
         bars_written = 0
@@ -536,6 +814,8 @@ class DataAgent:
                 if stop.is_set():
                     break
         finally:
+            stop.set()
+            await supplemental_task
             remaining = aggregator.pop_all()
             if remaining:
                 store.upsert_bars(remaining, config["aggregation_seconds"])

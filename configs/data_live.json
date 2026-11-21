@@ -4,6 +4,13 @@
   "stale_after_seconds": 120,
   "receive_timeout_seconds": 5,
   "api_key_env": "FINNHUB_API_KEY",
+  "news_enabled": true,
+  "news_symbols": ["SPY", "QQQ", "VNQ", "GLD", "AAPL"],
+  "news_poll_seconds": 900,
+  "news_lookback_days": 2,
+  "bank_rates_path": "configs/bank_savings_rates.json",
+  "bank_rates_url": "https://www.banquemisr.com/-/media/Interest-rates/Interest-Rates-EN.pdf",
+  "bank_rate_refresh_seconds": 86400,
   "assets": [
     {
       "symbol": "SPY",

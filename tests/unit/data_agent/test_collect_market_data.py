@@ -21,6 +21,7 @@ MODULE_PATH = (
     / "data_agent"
     / "collect_market_data.py"
 )
+sys.path.insert(0, str(MODULE_PATH.parent))
 SPEC = importlib.util.spec_from_file_location("collect_market_data", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -173,3 +174,142 @@ def test_data_agent_requires_api_key_for_real_provider(
         assert "FINNHUB_API_KEY" in str(error)
     else:
         raise AssertionError("Expected a missing API-key error")
+
+
+def test_store_persists_news_and_savings_rates(tmp_path: Path) -> None:
+    store = MODULE.LiveMarketStore(tmp_path / "supplemental.sqlite3")
+    store.upsert_assets(
+        [
+            {
+                "symbol": "AAPL",
+                "name": "Apple Inc.",
+                "asset_type": "stock",
+                "currency": "USD",
+            }
+        ]
+    )
+    now = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
+    article = MODULE.FinancialNews(
+        news_id="news-1",
+        symbol="AAPL",
+        headline="Apple reports growth",
+        summary="",
+        source="Example",
+        url="https://example.com/news-1",
+        published_at=now,
+        sentiment_label="positive",
+        sentiment_score=0.5,
+        collected_at=now,
+    )
+    rate = MODULE.BankSavingsRate(
+        product_key="usd-savings",
+        bank_name="Example Bank",
+        product_name="USD Savings",
+        currency="USD",
+        annual_rate=0.04,
+        minimum_balance=100,
+        maximum_balance=10000,
+        interest_frequency="monthly",
+        effective_date=now.date(),
+        source="https://example.com/rates",
+        collected_at=now,
+    )
+
+    assert store.insert_news([article, article]) == 1
+    assert store.upsert_savings_rates([rate]) == 1
+    store.commit()
+    news_count = store.connection.execute(
+        "SELECT COUNT(*) FROM financial_news"
+    ).fetchone()[0]
+    saved_rate = store.connection.execute(
+        "SELECT currency, annual_rate FROM bank_savings_rates"
+    ).fetchone()
+    store.close()
+
+    assert news_count == 1
+    assert saved_rate == ("USD", 0.04)
+
+
+def test_data_agent_runs_news_and_savings_collectors(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "database_path": "data/live.sqlite3",
+                "assets": [
+                    {
+                        "symbol": "TEST",
+                        "name": "Test Asset",
+                        "asset_type": "stock",
+                        "currency": "USD",
+                    }
+                ],
+                "news_enabled": True,
+                "news_symbols": ["TEST"],
+                "news_poll_seconds": 900,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class FakeLiveProvider:
+        async def stream(self, symbols, stop_event):
+            yield []
+            await asyncio.sleep(0.1)
+            stop_event.set()
+            yield []
+
+    class FakeNewsProvider:
+        def fetch(self, symbols, start_date, end_date):
+            return [
+                (
+                    "TEST",
+                    {
+                        "id": 1,
+                        "headline": "Test asset reports growth",
+                        "datetime": 1795262400,
+                    },
+                )
+            ]
+
+    class FakeAnalyzer:
+        def analyze(self, text):
+            return "positive", 0.5
+
+    class FakeSavingsProvider:
+        def fetch(self):
+            now = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
+            return [
+                MODULE.BankSavingsRate(
+                    product_key="usd-savings",
+                    bank_name="Example Bank",
+                    product_name="USD Savings",
+                    currency="USD",
+                    annual_rate=0.04,
+                    minimum_balance=100,
+                    maximum_balance=10000,
+                    interest_frequency="monthly",
+                    effective_date=now.date(),
+                    source="https://example.com/rates",
+                    collected_at=now,
+                )
+            ]
+
+    agent = MODULE.DataAgent(
+        FakeLiveProvider(),
+        news_provider=FakeNewsProvider(),
+        sentiment_analyzer=FakeAnalyzer(),
+        savings_rate_provider=FakeSavingsProvider(),
+        repository_root=tmp_path,
+    )
+    result = asyncio.run(agent.run(config_path))
+
+    with sqlite3.connect(result.database_path) as connection:
+        news_count = connection.execute(
+            "SELECT COUNT(*) FROM financial_news"
+        ).fetchone()[0]
+        rate_count = connection.execute(
+            "SELECT COUNT(*) FROM bank_savings_rates"
+        ).fetchone()[0]
+    assert news_count == 1
+    assert rate_count == 1

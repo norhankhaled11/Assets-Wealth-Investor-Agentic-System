@@ -131,7 +131,57 @@ folder.
 Empty folders contain `.gitkeep` placeholder files so Git can track the structure
 before implementation begins.
 
-## Run the Data Agent
+## Data Agent
+
+The Data Agent collects three types of USD investment data:
+
+- Live market trades from Finnhub WebSocket.
+- Company news from Finnhub REST API with VADER headline sentiment.
+- Banque Misr USD savings rates from the bank's official rate-sheet PDF.
+
+SQLite is an output and audit store. Saved prices are never used as the source of
+live market data.
+
+### Data flow
+
+```text
+Finnhub WebSocket -> validation -> deduplication -> 60-second bars -> SQLite
+Finnhub company news -> deduplication -> sentiment classification -> SQLite
+Banque Misr official PDF -> rate extraction -> validation -> SQLite
+```
+
+### Configured assets
+
+- SPDR S&P 500 ETF Trust (`SPY`)
+- Invesco QQQ Trust (`QQQ`)
+- Vanguard Real Estate ETF (`VNQ`)
+- SPDR Gold Shares (`GLD`)
+- Apple Inc. (`AAPL`)
+- Bitcoin / Tether (`BINANCE:BTCUSDT`)
+
+Bitcoin provides live weekend data while US markets are closed.
+
+### Update frequencies
+
+| Data | Update method | Frequency |
+| --- | --- | --- |
+| Market trades | Finnhub WebSocket | Continuous |
+| OHLCV market bars | In-memory aggregation | Every active 60-second window |
+| Company news | Finnhub REST API | Every 15 minutes |
+| News sentiment | VADER | When a new article arrives |
+| USD savings rates | Banque Misr official PDF | Daily |
+
+The entire project uses USD. The Data Agent does not perform USD/EGP conversion.
+
+### Setup
+
+Create `.env` in the repository root:
+
+```text
+FINNHUB_API_KEY=your-key-here
+```
+
+Run these commands from the repository root in PowerShell:
 
 ```powershell
 python -m venv .venv
@@ -139,7 +189,89 @@ python -m venv .venv
 python -m pip install -r src\wealth_investor\agents\data_agent\requirements.txt
 python src\wealth_investor\agents\data_agent\collect_market_data.py
 ```
-## after 2 min run in another terminal while the data agent terminal still running to test 
+
+The process runs continuously until `Ctrl+C` is pressed. Run only one Data Agent
+instance per Finnhub API key.
+
+### SQLite output
+
+The database is created at `data/live/market_data.sqlite3`.
+
+| Table | Purpose |
+| --- | --- |
+| `assets` | Asset names, types, and currencies |
+| `live_trades` | Validated WebSocket trade events |
+| `market_bars` | Completed 60-second OHLCV bars |
+| `financial_news` | Deduplicated articles and sentiment scores |
+| `bank_savings_rates` | Verified USD savings products and balance tiers |
+
+The Analysis Agent should use `market_bars`, `financial_news`, and
+`bank_savings_rates`. It should not use `live_trades` as its normal input.
+
+#### Market-bar contract
+
+| Column | Meaning |
+| --- | --- |
+| `symbol` | Finnhub asset symbol |
+| `interval_seconds` | Bar duration, currently 60 seconds |
+| `window_start`, `window_end` | UTC aggregation-window boundaries |
+| `open`, `high`, `low`, `close` | Prices calculated from live trades |
+| `volume` | Total received trade volume |
+| `trade_count` | Number of accepted trades |
+| `source` | Market-data provider |
+
+The live schema does not contain `adjusted_close` or `daily_return`. The Analysis
+Agent should calculate interval returns from consecutive `close` values.
+
+### Financial-news sentiment
+
+The agent retrieves recent news for `SPY`, `QQQ`, `VNQ`, `GLD`, and `AAPL`.
+Each headline receives:
+
+- A `positive`, `neutral`, or `negative` label.
+- A sentiment score from `-1` to `1`.
+- Its asset symbol, publication timestamp, source, and URL.
+
+### USD savings rates
+
+The agent downloads Banque Misr's official interest-rate PDF daily and extracts
+the Al Mongez USD savings tiers. The committed
+`configs/bank_savings_rates.json` file is a verified fallback if the bank website
+is temporarily unavailable.
+
+The current official tiers are effective November 19, 2026:
+
+| Eligible USD balance | Annual rate | Payment frequency |
+| --- | ---: | --- |
+| 100 to below 5,000 | 1.66073% | Monthly |
+| 5,000 to below 10,000 | 1.76073% | Monthly |
+| 10,000 to 20,000 | 1.76073% | Monthly |
+
+### Tests
+
+The tests do not require a Finnhub key or an internet connection:
+
 ```powershell
- python -m pytest tests\unit\data_agent\test_collect_market_data.py -q
+python -m pytest tests\unit\data_agent -q
 ```
+
+Expected result:
+
+```text
+14 passed
+```
+
+The tests cover configuration, API-key loading, live-trade validation,
+deduplication, OHLCV aggregation, SQLite persistence, news sentiment, savings-rate
+validation, and official PDF parsing.
+
+### Analysis Agent handoff
+
+The next agent should:
+
+1. Read recent completed rows from `market_bars`.
+2. Calculate returns from consecutive closing prices.
+3. Read recent sentiment from `financial_news`.
+4. Read the applicable balance tier from `bank_savings_rates`.
+5. Wait for enough bars before calculating forecasts or risk metrics.
+6. Treat missing or stale market data as `NO_ACTION`, never as a zero price.
