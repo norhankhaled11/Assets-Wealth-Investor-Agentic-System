@@ -9,6 +9,7 @@ __pycache__/
 data/raw/*
 data/interim/*
 data/processed/*
+data/live/*
 !data/**/.gitkeep
 models/*
 !models/.gitkeep

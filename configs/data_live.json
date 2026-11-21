@@ -1,0 +1,45 @@
+{
+  "database_path": "data/live/market_data.sqlite3",
+  "aggregation_seconds": 60,
+  "stale_after_seconds": 120,
+  "receive_timeout_seconds": 5,
+  "api_key_env": "FINNHUB_API_KEY",
+  "assets": [
+    {
+      "symbol": "SPY",
+      "name": "SPDR S&P 500 ETF Trust",
+      "asset_type": "market_etf",
+      "currency": "USD"
+    },
+    {
+      "symbol": "QQQ",
+      "name": "Invesco QQQ Trust",
+      "asset_type": "growth_etf",
+      "currency": "USD"
+    },
+    {
+      "symbol": "VNQ",
+      "name": "Vanguard Real Estate ETF",
+      "asset_type": "real_estate_etf",
+      "currency": "USD"
+    },
+    {
+      "symbol": "GLD",
+      "name": "SPDR Gold Shares",
+      "asset_type": "commodity_etf",
+      "currency": "USD"
+    },
+    {
+      "symbol": "AAPL",
+      "name": "Apple Inc.",
+      "asset_type": "stock",
+      "currency": "USD"
+    },
+    {
+      "symbol": "BINANCE:BTCUSDT",
+      "name": "Bitcoin / Tether",
+      "asset_type": "crypto",
+      "currency": "USDT"
+    }
+  ]
+}

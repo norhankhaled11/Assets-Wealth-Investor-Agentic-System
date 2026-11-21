@@ -1,9 +1,16 @@
+import asyncio
 import importlib.util
 import json
-import math
+import sqlite3
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
-import pandas as pd
+
+# The Windows proactor loop creates a socket pair even for offline tests, which
+# is blocked in some CI sandboxes. The selector loop keeps these tests offline.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 MODULE_PATH = (
@@ -17,84 +24,96 @@ MODULE_PATH = (
 SPEC = importlib.util.spec_from_file_location("collect_market_data", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
-def test_add_daily_returns_keeps_assets_separate() -> None:
-    raw = pd.DataFrame(
+def write_config(path: Path, assets: list[dict] | None = None) -> Path:
+    assets = assets or [
         {
-            "date": ["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"],
-            "symbol": ["A", "A", "B", "B"],
-            "asset_name": ["Asset A", "Asset A", "Asset B", "Asset B"],
-            "asset_type": ["stock", "stock", "fx", "fx"],
-            "currency": ["EGP", "EGP", "EGP", "EGP"],
-            "close": [100.0, 110.0, 50.0, 45.0],
-            "adjusted_close": [100.0, 110.0, 50.0, 45.0],
-            "source": ["Yahoo Finance"] * 4,
-            "source_url": ["https://example.com"] * 4,
+            "symbol": "test",
+            "name": "Test Asset",
+            "asset_type": "stock",
+            "currency": "usd",
         }
-    )
-
-    result = MODULE.add_daily_returns(raw)
-
-    assert pd.isna(result.loc[result["symbol"] == "A", "daily_return"].iloc[0])
-    assert math.isclose(
-        result.loc[result["symbol"] == "A", "daily_return"].iloc[1], 0.1
-    )
-    assert math.isclose(
-        result.loc[result["symbol"] == "B", "daily_return"].iloc[1], -0.1
-    )
-
-
-def market_rows(symbol: str = "TEST") -> pd.DataFrame:
-    """Return provider-shaped rows, including one invalid record."""
-    return pd.DataFrame(
-        {
-            "date": ["2024-01-01", "2024-01-02", "bad-date"],
-            "symbol": [symbol] * 3,
-            "asset_name": ["Test Asset"] * 3,
-            "asset_type": ["stock"] * 3,
-            "currency": ["EGP"] * 3,
-            "open": [100.0, 105.0, 1.0],
-            "high": [106.0, 111.0, 2.0],
-            "low": [99.0, 104.0, 0.5],
-            "close": [105.0, 110.0, -1.0],
-            "adjusted_close": [105.0, 110.0, -1.0],
-            "volume": [1000, 1200, 10],
-            "source": ["Fake"] * 3,
-            "source_url": ["https://example.com"] * 3,
-        }
-    )
-
-
-def test_clean_market_data_rejects_invalid_rows() -> None:
-    cleaned, rejected = MODULE.clean_market_data(market_rows())
-
-    assert rejected == 1
-    assert list(cleaned["date"]) == ["2024-01-01", "2024-01-02"]
-    assert (cleaned["close"] > 0).all()
-
-
-def test_load_config_rejects_duplicate_symbols(tmp_path: Path) -> None:
-    config_path = tmp_path / "config.json"
-    asset = {
-        "symbol": "abc",
-        "name": "Asset",
-        "asset_type": "stock",
-        "currency": "egp",
-    }
-    config_path.write_text(
+    ]
+    path.write_text(
         json.dumps(
             {
-                "start_date": "2024-01-01",
-                "end_date": "2024-02-01",
-                "raw_output": "raw.csv",
-                "processed_output": "processed.csv",
-                "assets": [asset, asset],
+                "database_path": "data/live.sqlite3",
+                "aggregation_seconds": 60,
+                "assets": assets,
             }
         ),
         encoding="utf-8",
     )
+    return path
+
+
+def trade(
+    price: float,
+    second: int,
+    *,
+    symbol: str = "TEST",
+    volume: float = 1.0,
+):
+    event_time = datetime(2026, 1, 1, 12, 0, second, tzinfo=timezone.utc)
+    return MODULE.LiveTrade(
+        symbol=symbol,
+        price=price,
+        volume=volume,
+        event_time=event_time,
+        received_time=event_time,
+    )
+
+
+def test_normalize_finnhub_trade() -> None:
+    received = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    result = MODULE.normalize_trade(
+        {"s": "aapl", "p": 200.5, "t": 1767225600123, "v": 4, "c": ["1"]},
+        received,
+    )
+
+    assert result.symbol == "AAPL"
+    assert result.price == 200.5
+    assert result.volume == 4.0
+    assert result.event_time.microsecond == 123000
+    assert result.conditions == ("1",)
+
+
+def test_bar_aggregator_creates_ohlcv_bar() -> None:
+    aggregator = MODULE.BarAggregator(60)
+    aggregator.add(trade(100.0, 5, volume=2))
+    aggregator.add(trade(103.0, 20, volume=3))
+    aggregator.add(trade(99.0, 55, volume=4))
+
+    completed = aggregator.pop_completed(
+        datetime(2026, 1, 1, 12, 1, tzinfo=timezone.utc)
+    )
+
+    assert len(completed) == 1
+    bar = completed[0]
+    assert (bar.open, bar.high, bar.low, bar.close) == (100.0, 103.0, 99.0, 99.0)
+    assert bar.volume == 9.0
+    assert bar.trade_count == 3
+
+
+def test_load_config_defaults_to_sixty_seconds(tmp_path: Path) -> None:
+    config = MODULE.load_config(write_config(tmp_path / "config.json"))
+
+    assert config["aggregation_seconds"] == 60
+    assert config["api_key_env"] == "FINNHUB_API_KEY"
+    assert config["assets"][0]["symbol"] == "TEST"
+
+
+def test_load_config_rejects_duplicate_symbols(tmp_path: Path) -> None:
+    asset = {
+        "symbol": "abc",
+        "name": "Asset",
+        "asset_type": "stock",
+        "currency": "usd",
+    }
+    config_path = write_config(tmp_path / "config.json", [asset, asset.copy()])
 
     try:
         MODULE.load_config(config_path)
@@ -104,79 +123,53 @@ def test_load_config_rejects_duplicate_symbols(tmp_path: Path) -> None:
         raise AssertionError("Expected duplicate symbols to be rejected")
 
 
-def test_data_agent_writes_datasets_and_quality_report(tmp_path: Path) -> None:
-    class FakeProvider:
-        name = "Fake"
-
-        def fetch(self, asset, start_date, end_date):
-            return market_rows(asset["symbol"])
-
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps(
-            {
-                "start_date": "2024-01-01",
-                "end_date": "2024-02-01",
-                "raw_output": "data/raw.csv",
-                "processed_output": "data/processed.csv",
-                "quality_report_output": "data/quality.json",
-                "assets": [
-                    {
-                        "symbol": "test",
-                        "name": "Test Asset",
-                        "asset_type": "stock",
-                        "currency": "egp",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
+def test_api_key_loads_from_project_dotenv(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    (tmp_path / ".env").write_text(
+        "FINNHUB_API_KEY=test-key-from-dotenv\n", encoding="utf-8"
     )
 
-    result = MODULE.DataAgent(FakeProvider(), repository_root=tmp_path).run(config_path)
-
-    assert result.rows_collected == 2
-    assert result.rows_rejected == 1
-    assert result.successful_symbols == ("TEST",)
-    assert result.raw_path.exists()
-    assert result.processed_path.exists()
-    report = json.loads(result.quality_report_path.read_text(encoding="utf-8"))
-    assert report["successful_asset_count"] == 1
-    assert report["assets"]["TEST"]["rows"] == 2
+    assert MODULE.load_api_key(tmp_path, "FINNHUB_API_KEY") == "test-key-from-dotenv"
 
 
-def test_data_agent_can_skip_one_failed_asset(tmp_path: Path) -> None:
-    class PartialProvider:
-        name = "Partial"
+def test_data_agent_uses_live_stream_and_writes_sqlite(tmp_path: Path) -> None:
+    duplicate = trade(101.0, 20, volume=2)
 
-        def fetch(self, asset, start_date, end_date):
-            if asset["symbol"] == "BAD":
-                raise ConnectionError("provider unavailable")
-            return market_rows(asset["symbol"]).iloc[:2]
+    class FakeLiveProvider:
+        async def stream(self, symbols, stop_event):
+            assert symbols == ("TEST",)
+            yield [trade(100.0, 5), duplicate, duplicate]
+            yield [trade(999.0, 30, symbol="UNSUBSCRIBED")]
 
-    assets = [
-        {"symbol": symbol, "name": symbol, "asset_type": "stock", "currency": "EGP"}
-        for symbol in ("GOOD", "BAD")
-    ]
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps(
-            {
-                "start_date": "2024-01-01",
-                "end_date": "2024-02-01",
-                "raw_output": "raw.csv",
-                "processed_output": "processed.csv",
-                "quality_report_output": "quality.json",
-                "fail_on_asset_error": False,
-                "assets": assets,
-            }
-        ),
-        encoding="utf-8",
+    config_path = write_config(tmp_path / "config.json")
+    result = asyncio.run(
+        MODULE.DataAgent(FakeLiveProvider(), repository_root=tmp_path).run(config_path)
     )
 
-    result = MODULE.DataAgent(PartialProvider(), repository_root=tmp_path).run(
-        config_path
-    )
+    assert result.trades_received == 2
+    assert result.duplicate_trades == 1
+    assert result.rejected_trades == 1
+    assert result.bars_written == 1
+    with sqlite3.connect(result.database_path) as connection:
+        assets = connection.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        trades = connection.execute("SELECT COUNT(*) FROM live_trades").fetchone()[0]
+        bar = connection.execute(
+            "SELECT open, high, low, close, volume, trade_count FROM market_bars"
+        ).fetchone()
+    assert assets == 1
+    assert trades == 2
+    assert bar == (100.0, 101.0, 100.0, 101.0, 3.0, 2)
 
-    assert result.successful_symbols == ("GOOD",)
-    assert "provider unavailable" in result.failed_symbols["BAD"]
+
+def test_data_agent_requires_api_key_for_real_provider(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    config_path = write_config(tmp_path / "config.json")
+
+    try:
+        asyncio.run(MODULE.DataAgent(repository_root=tmp_path).run(config_path))
+    except RuntimeError as error:
+        assert "FINNHUB_API_KEY" in str(error)
+    else:
+        raise AssertionError("Expected a missing API-key error")

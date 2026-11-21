@@ -15,6 +15,7 @@ Assets-Wealth-Investor-Agentic-System/
 |-- data/
 |   |-- external/
 |   |-- interim/
+|   |-- live/
 |   |-- processed/
 |   `-- raw/
 |-- docs/
@@ -48,15 +49,17 @@ Assets-Wealth-Investor-Agentic-System/
 
 ### `configs/`
 
-Contains project configuration, including asset lists, date ranges, model options,
-and default user safety rules. API keys belong only in a local `.env` file created
-from `.env.example`; never place them in a committed configuration file.
+Contains project configuration, including live asset subscriptions, aggregation
+intervals, model options, and default user safety rules. `configs/data_live.json`
+is the active Data Agent configuration. API keys belong only in environment
+variables or a local `.env` file; never place them in a committed configuration.
 
 ### `data/`
 
 Stores datasets according to their processing stage:
 
 - `raw/`: original data exactly as collected from its source.
+- `live/`: the ignored SQLite database produced from incoming live events.
 - `interim/`: partially cleaned or transformed data.
 - `processed/`: final datasets ready for analysis or model training.
 - `external/`: externally maintained reference data, such as published bank
@@ -128,25 +131,7 @@ folder.
 Empty folders contain `.gitkeep` placeholder files so Git can track the structure
 before implementation begins.
 
-## Current progress
-
-### Step 1: Data collection proof of concept
-
-The Data Agent proof of concept is the first implemented project step. It downloads
-four historical Yahoo Finance series for 2024, validates and cleans the records,
-calculates daily returns for each asset independently, and writes raw and processed
-CSV datasets plus a data-quality report.
-
-The configured series are:
-
-- Commercial International Bank Egypt (`COMI.CA`)
-- Elsewedy Electric (`SWDY.CA`)
-- Vanguard Real Estate ETF (`VNQ`), used as a property-fund proxy
-- the USD/EGP exchange rate (`USDEGP=X`)
-
-### Quick start
-
-Run these commands from the repository root in PowerShell:
+## Run the Data Agent
 
 ```powershell
 python -m venv .venv
@@ -154,39 +139,7 @@ python -m venv .venv
 python -m pip install -r src\wealth_investor\agents\data_agent\requirements.txt
 python src\wealth_investor\agents\data_agent\collect_market_data.py
 ```
-
-The run creates these ignored, reproducible outputs:
-
-- `data/raw/yahoo_finance_poc_2024.csv`
-- `data/processed/market_data_poc_2024.csv`
-- `data/processed/market_data_quality_report.json`
-
-To inspect the results in PowerShell:
-
+## after 2 min run in another terminal while the data agent terminal still running to test 
 ```powershell
-# Show the number of collected records per asset.
-Import-Csv data\raw\yahoo_finance_poc_2024.csv |
-    Group-Object symbol |
-    Select-Object Name, Count
-
-# Preview the raw and processed datasets.
-Get-Content data\raw\yahoo_finance_poc_2024.csv -TotalCount 6
-Get-Content data\processed\market_data_poc_2024.csv -TotalCount 6
-
-# Review the data-quality report.
-Get-Content data\processed\market_data_quality_report.json
+ python -m pytest tests\unit\data_agent\test_collect_market_data.py -q
 ```
-
-### Tests
-
-Install `pytest` if it is not already available, then run the Data Agent unit tests:
-
-```powershell
-python -m pip install pytest
-python -m pytest tests\unit\data_agent\test_collect_market_data.py -q
-```
-
-The tests verify configuration validation, invalid-row rejection, per-asset return
-calculation, output generation, quality reporting, and partial provider failures.
-For configuration details, the Python API, and current limitations, see the
-[Data Agent documentation](src/wealth_investor/agents/data_agent/README.md).
