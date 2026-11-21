@@ -157,9 +157,11 @@ Banque Misr official PDF -> rate extraction -> validation -> SQLite
 - Vanguard Real Estate ETF (`VNQ`)
 - SPDR Gold Shares (`GLD`)
 - Apple Inc. (`AAPL`)
-- Bitcoin / Tether (`BINANCE:BTCUSDT`)
 
-Bitcoin provides live weekend data while US markets are closed.
+All configured market assets are US-listed. During weekends and US market
+closures, the Data Agent continues running but normally produces no new market
+trades or bars. Downstream agents must treat this state as `MARKET_CLOSED` or
+`NO_ACTION`, not as a zero price.
 
 ### Update frequencies
 

@@ -41,12 +41,6 @@
       "name": "Apple Inc.",
       "asset_type": "stock",
       "currency": "USD"
-    },
-    {
-      "symbol": "BINANCE:BTCUSDT",
-      "name": "Bitcoin / Tether",
-      "asset_type": "crypto",
-      "currency": "USDT"
     }
   ]
 }
