@@ -78,6 +78,42 @@ class OutsideConstraintRecommendation(BaseModel):
     profile_update: dict = Field(default_factory=dict)  # fields to change if accepted
 
 
+class AssetRecommendation(BaseModel):
+    """One asset the Decision Agent left out only because of a user setting."""
+
+    symbol: str
+    asset_type: str
+    category: str
+    rating: str | None = None  # debate rating, if any
+    blocked_by: str  # "allowed_categories" | "risk_level"
+    why_left_out: str  # the Decision Agent's own skip reason
+    constraint_change: str  # "allow commodities" | "risk_level: moderate -> aggressive"
+    profile_update: dict = Field(default_factory=dict)  # fields to change if accepted
+    expected_return: float  # yearly, after the debate adjustment
+    annual_volatility: float
+    max_drawdown: float
+    utility: float  # return - lambda * risk, with the lambda of the changed profile
+    compared_with: str  # weakest asset in the approved plan, or SAVINGS
+    compared_utility: float  # its utility with the same lambda
+    beats_compared: bool
+    suggested_amount: float = 0.0  # USD the re-run plan would put into this asset
+    expected_return_delta: float | None = None  # whole portfolio, vs the approved plan
+    volatility_delta: float | None = None
+    drawdown_delta: float | None = None
+    passed_safety_guard: bool
+    explanation: str
+    requires_confirmation: bool = True
+
+
+class RecommendationReport(BaseModel):
+    """What the Recommendation Agent returns after the Decision Agent."""
+
+    picked: list[str] = Field(default_factory=list)  # assets in the approved plan
+    recommendations: list[AssetRecommendation] = Field(default_factory=list)
+    not_recommended: dict[str, str] = Field(default_factory=dict)  # symbol -> why
+    note: str = ""
+
+
 class RevisionRound(BaseModel):
     """One Decision <-> Safety Guard exchange."""
 
@@ -100,6 +136,7 @@ class DecisionOutput(BaseModel):
     revisions: list[RevisionRound] = Field(default_factory=list)
     recommendation: OutsideConstraintRecommendation | None = None
     recommendation_note: str = ""
+    asset_recommendations: RecommendationReport | None = None
     explanation: str = ""
     fact_sheet: dict = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)

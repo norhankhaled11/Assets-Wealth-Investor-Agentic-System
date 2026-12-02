@@ -136,6 +136,7 @@ TEST_SUITES = {
     "Analysis agent": "tests/unit/analysis_agent",
     "Decision agent": "tests/unit/decision_agent",
     "Decision extensions": "tests/unit/decision_agent_ext",
+    "Recommendation agent": "tests/unit/recommendation_agent",
     "Safety Guard": "tests/unit/safety_guard",
     "Bull and bear debate": "tests/unit/research",
     "Pipeline": "tests/unit/pipeline",
@@ -148,6 +149,7 @@ TEST_NOTES = {
     "Analysis agent": "The forecasting models and the risk numbers.",
     "Decision agent": "Scoring, allocation and the goal parser.",
     "Decision extensions": "Debate-aware planning, the recommendation and the language-model checks.",
+    "Recommendation agent": "Better assets the settings left out, checked by the Safety Guard.",
     "Safety Guard": "The five rules, the stop-loss and the revision report.",
     "Bull and bear debate": "Arguments, rebuttals and the five-level rating.",
     "Pipeline": "The block, revise and re-check loop and a full round.",
@@ -228,7 +230,7 @@ div[class*="st-key-plate_market"]{border-top-color:var(--blue)}
 .wg-feeds b{font:600 1.15rem var(--cond)}
 .wg-feeds span{color:var(--steel);font-size:.95rem}
 
-.wg-chain{display:grid;grid-template-columns:repeat(6,1fr);margin:.6rem 0 1.4rem}
+.wg-chain{display:grid;grid-template-columns:repeat(7,1fr);margin:.6rem 0 1.4rem}
 .wg-step{border-top:5px solid var(--line);padding:.55rem .8rem .2rem 0}
 .wg-step.done{border-top-color:var(--go)}
 .wg-step.warn{border-top-color:var(--signal)}
@@ -994,7 +996,7 @@ def _analyses(out) -> list:
 
 
 def _chain_html(out) -> str:
-    names = ["Data", "Analysis", "Debate", "Decision", "Safety check", "Explanation"]
+    names = ["Data", "Analysis", "Debate", "Decision", "Safety check", "Recommendation", "Explanation"]
     if out is None:
         steps = [(n, "", "not run yet") for n in names]
     else:
@@ -1011,10 +1013,19 @@ def _chain_html(out) -> str:
             ("Decision", "done" if out.plan.status == "PROPOSED" else "warn",
              out.plan.status.replace("_", " ").lower()),
             ("Safety check", guard_cls, f"{out.guard_status.lower()}, {len(out.revisions)} round(s)"),
+            _rec_step(out),
             ("Explanation", "done", "language model" if used_llm else "template text"),
         ]
     cells = "".join(f'<div class="wg-step {cls}"><b>{esc(n)}</b><span>{esc(t)}</span></div>' for n, cls, t in steps)
     return f'<div class="wg-chain">{cells}</div>'
+
+
+def _rec_step(out) -> tuple[str, str, str]:
+    report = getattr(out, "asset_recommendations", None)
+    if report is None:
+        return ("Recommendation", "warn", "not run")
+    count = len(report.recommendations)
+    return ("Recommendation", "done", f"{count} asset(s) suggested" if count else "nothing better found")
 
 
 def _actions_frame(actions) -> pd.DataFrame:
@@ -1134,8 +1145,39 @@ def _tab_analysis(out) -> None:
     } for d in out.debates]), hide_index=True, width="stretch")
 
 
+def _asset_recommendations(out) -> None:
+    report = getattr(out, "asset_recommendations", None)
+    with st.container(key="plate_assetrecs"):
+        _ptitle("Better assets your settings left out")
+        _hint("The Recommendation Agent looks at assets the Decision Agent skipped because of your "
+              "settings. Each one scores higher than part of your plan, and the Safety Guard approved "
+              "a plan that includes it. Nothing changes unless you accept.")
+        if report is None:
+            st.write("The Recommendation Agent did not run for this plan.")
+            return
+        if not report.recommendations:
+            st.write(plain(report.note))
+        for i, r in enumerate(report.recommendations):
+            st.markdown(f"**{esc(r.symbol)}** &middot; {esc(r.category)} &middot; blocked by "
+                        f"`{esc(r.blocked_by)}`")
+            st.markdown(plain(r.explanation))
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Would buy", money(r.suggested_amount))
+            c2.metric("Portfolio return", f"{r.expected_return_delta:+.1%}")
+            c3.metric("Volatility change", f"{r.volatility_delta:+.1%}")
+            c4.metric("Drawdown change", f"{r.drawdown_delta:+.1%}")
+            st.button(f"Accept: {r.constraint_change}", key=f"accept_asset_{i}_{r.symbol}",
+                      on_click=_queue_update, args=(r.profile_update,))
+        if report.not_recommended:
+            with st.expander("Checked but not recommended"):
+                st.dataframe(pd.DataFrame([{"Symbol": k, "Why": v}
+                                           for k, v in report.not_recommended.items()]),
+                             hide_index=True, width="stretch")
+
+
 def _advice_and_chat(out) -> None:
     s = st.session_state
+    _asset_recommendations(out)
     with st.container(key="plate_outside"):
         _ptitle("Outside your current limits")
         rec = out.recommendation

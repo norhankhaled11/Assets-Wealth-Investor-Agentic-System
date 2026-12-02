@@ -3,6 +3,7 @@
     data snapshot (SQLite) -> Analysis Agent -> AnalysisResult adapter
       -> Bull/Bear debate per asset -> judge ratings
       -> debate-aware Decision Agent -> Safety Guard negotiation (revise loop)
+      -> Recommendation Agent (better assets the user's settings left out)
       -> outside-constraint recommendation -> explanation (LLM or template)
 
 The existing draft pipeline modules are left as they are. Nothing here places
@@ -42,6 +43,7 @@ from wealth_investor.agents.decision_agent_ext.debate_aware import make_debate_a
 from wealth_investor.agents.decision_agent_ext.guard_loop import negotiate
 from wealth_investor.agents.decision_agent_ext.llm import answer_question, decision_llm, explain
 from wealth_investor.agents.decision_agent_ext.recommendation import recommend
+from wealth_investor.agents.recommendation_agent import recommend_assets
 from wealth_investor.common import llm_client
 from wealth_investor.common.config import DATABASE_PATH, STALE_AFTER_HOURS, load_env
 from wealth_investor.common.schemas import DecisionOutput
@@ -98,7 +100,8 @@ def stale_agents(db_path: Path) -> list[str]:
 
 # ------------------------------------------------------------------ fact sheet
 
-def build_fact_sheet(profile, plan, negotiation, debates, ratings, rec, rec_note) -> dict:
+def build_fact_sheet(profile, plan, negotiation, debates, ratings, rec, rec_note,
+                     asset_recs=None) -> dict:
     """Display-ready facts. The LLM may only use numbers that appear here."""
 
     actions = negotiation.approved_actions if negotiation.status == "APPROVED" else []
@@ -126,6 +129,15 @@ def build_fact_sheet(profile, plan, negotiation, debates, ratings, rec, rec_note
             "profile_update": rec.profile_update,
         },
         "recommendation_note": rec_note,
+        "asset_recommendations": [] if asset_recs is None else [{
+            "symbol": r.symbol,
+            "blocked_by": r.blocked_by,
+            "constraint_change": r.constraint_change,
+            "suggested_amount": money(r.suggested_amount),
+            "explanation": r.explanation,
+            "profile_update": r.profile_update,
+        } for r in asset_recs.recommendations],
+        "asset_recommendation_note": "" if asset_recs is None else asset_recs.note,
     }
 
 
@@ -198,20 +210,28 @@ def run_pipeline(
                                        asset_types=asset_types, savings_rate=savings_rate)
     outcome = negotiate(plan, profile, portfolio, asset_types, peak)
 
-    # 5. One outside-constraint recommendation (never applied automatically)
+    # 5. Recommendation Agent: better assets the user's settings left out
+    asset_recs = None
+    if outcome.status == "APPROVED" and analysis is not None:
+        asset_recs = recommend_assets(analysis, ratings, results, profile, portfolio,
+                                      outcome.approved_actions, asset_types,
+                                      savings_rate, peak)
+
+    # 6. One outside-constraint recommendation (never applied automatically)
     rec, rec_note = None, ""
     if outcome.status == "APPROVED" and analysis is not None:
         rec, rec_note = recommend(analysis, ratings, results, profile, portfolio,
                                   outcome.approved_actions, asset_types, savings_rate, peak)
 
-    facts = build_fact_sheet(profile, outcome.plan, outcome, debates, ratings, rec, rec_note)
+    facts = build_fact_sheet(profile, outcome.plan, outcome, debates, ratings, rec, rec_note,
+                             asset_recs)
     text = explain(facts, llm)
 
     output = DecisionOutput(
         plan=outcome.plan, profile=profile, guard_status=outcome.status,
         approved_actions=outcome.approved_actions, ratings=ratings, debates=debates,
         revisions=outcome.rounds, recommendation=rec, recommendation_note=rec_note,
-        explanation=text, fact_sheet=facts, warnings=warnings,
+        asset_recommendations=asset_recs, explanation=text, fact_sheet=facts, warnings=warnings,
     )
 
     if log:
@@ -243,6 +263,15 @@ def print_output(out: DecisionOutput) -> None:
         print(f"{a.action.value:16} {str(a.symbol):8} {money(a.amount):>14}")
     if not out.approved_actions:
         print("(none)")
+    print("\n=== Recommendation Agent ===")
+    report = out.asset_recommendations
+    if report is None:
+        print("(not run)")
+    else:
+        for r in report.recommendations:
+            print(f"{r.symbol:5} {r.constraint_change}: {money(r.suggested_amount)}, "
+                  f"portfolio return {r.expected_return_delta * 100:+.1f} points")
+        print(report.note)
     print("\n=== Explanation ===")
     print(out.explanation)
 
