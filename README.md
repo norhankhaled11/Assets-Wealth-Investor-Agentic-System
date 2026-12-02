@@ -285,7 +285,7 @@ Technical (existing live Data Agent) ─┐
 Fundamental (yfinance, daily) ────────┼─▶ SQLite ─▶ Analysis Agent ─▶ AnalysisResult adapter
 Social sentiment (SentiSense/StockTwits)┘
    ─▶ Bull vs Bear debate per asset ─▶ judge rating ─▶ debate-aware Decision Agent
-   ─▶ Safety Guard (block → revise loop) ─▶ recommendation + explanation
+   ─▶ Safety Guard (block → revise loop) ─▶ Recommendation Agent ─▶ explanation
 ```
 
 | New module | Role |
@@ -295,6 +295,7 @@ Social sentiment (SentiSense/StockTwits)┘
 | `agents/analysis_agent/result_adapter.py` | packages Analysis output + SQLite data as `AnalysisResult` |
 | `src/wealth_investor/research/` | Bull/Bear negotiation (rule engine; optional LLM wording) |
 | `agents/decision_agent_ext/` | judge, debate-aware wrapper, Safety Guard loop, recommendation, LLM explain/chat |
+| `agents/recommendation_agent/` | after the Decision Agent: better assets the user's settings left out, each re-checked by the Safety Guard |
 | `src/wealth_investor/orchestrator.py` | runs everything end to end |
 
 Existing agent code is not modified; new modules only call it.
@@ -307,6 +308,115 @@ python -m wealth_investor.data_agents.runner               # all three data agen
 python orchestrator.py --profile moderate --no-llm         # end to end, template text
 python orchestrator.py --goal "I want growth but can't lose more than 10%" --chat
 python orchestrator.py --profile moderate --no-llm --offline   # no network: cached history
+```
+
+## Run the project with the UI
+
+The Streamlit app runs the whole chain (data, analysis, Bull/Bear debate,
+decision, Safety Guard, Recommendation Agent, explanation) from the browser.
+Nothing is bought or sold. Run every command from the repository root in
+PowerShell.
+
+### 1. Install (first time only)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install `
+  -r src\wealth_investor\common\requirements.txt `
+  -r src\wealth_investor\agents\data_agent\requirements.txt `
+  -r src\wealth_investor\agents\analysis_agent\requirements.txt `
+  -r src\wealth_investor\agents\decision_agent\requirements.txt `
+  -r src\wealth_investor\app\requirements.txt
+```
+
+### 2. Add the keys
+
+```powershell
+copy .env.example .env
+```
+
+Fill in the free keys in `.env`. All of them are optional:
+
+| Key | Used for | Without it |
+|---|---|---|
+| `GROQ_API_KEY` (or `GEMINI_API_KEY`) | reading the goal sentence, debate wording, plan explanation, chat | rule-based parsing and template text |
+| `FINNHUB_API_KEY` | live prices and news | no live quotes or news sentiment |
+| `SENTISENSE_API_KEY` | social sentiment | StockTwits, or no social score |
+
+### 3. Collect data (optional, recommended)
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:PYTHONPATH="src"
+python -m wealth_investor.data_agents.runner --once     # fundamentals + social once
+```
+
+For live market data keep the data agents running in a second terminal:
+
+```powershell
+python -m wealth_investor.data_agents.runner            # until Ctrl+C
+```
+
+Without this step the app still runs; it shows "no heartbeat" notices.
+
+### 4. Start the app
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+streamlit run src\wealth_investor\app\streamlit_app.py
+```
+
+It opens at <http://localhost:8501>.
+
+### 5. Use it
+
+| Tab | What it does |
+|---|---|
+| **Run the agents** | Write a goal (or click an example) and press **Run the agents** |
+| **My portfolio** | Presets, risk level, allowed asset types, money limits, stop-loss |
+| **Market data** | Live quotes, price history, news and data-feed status |
+| **Tests** | Runs pytest from the browser, by agent or all at once |
+
+After a run, the results show:
+
+- the Safety Guard verdict, approved steps, cash left, safety rounds and the
+  number of recommended assets;
+- the plan in words (language model or template);
+- tabs: **Debates**, **Decision**, **Safety rounds**, **Recommendation agent**,
+  **Analysis**;
+- **Better assets your settings left out**: each asset the Recommendation Agent
+  suggests, with an **Accept** button that re-runs the agents with that one
+  setting changed;
+- **Ask about this plan**: a chat that answers from this run's numbers only.
+
+Toggles on the **Run the agents** page:
+
+- **Use the language model**: needs a key in `.env`.
+- **Use cached prices only**: no download; uses the history saved in SQLite
+  by an earlier online run.
+
+### 6. Scenarios to try
+
+| Scenario | How | Expected |
+|---|---|---|
+| Normal run | My portfolio → **Fresh start**, risk **moderate**, Run | Approved plan with debates and safety rounds |
+| Recommendation Agent | Set risk **conservative** and/or untick an asset type (e.g. commodities), Run | Assets your settings left out appear under **Recommendation agent**; **Accept** re-runs with the change |
+| Accept from chat | Type `accept the gold recommendation` (or the asset's name) | Asks for confirmation, then re-runs |
+| Too concentrated | Preset **Too concentrated**, Run | Part of SPY is sold to respect the one-asset limit |
+| Stop-loss | Preset **Drawdown drill**, Run | Trading is halted; no trades and no recommendations |
+| Offline | Turn on **Use cached prices only** | Runs from saved history |
+
+A recommendation appears only when an asset blocked by your settings scores
+higher than part of the plan and the Safety Guard approves a plan that buys it.
+Otherwise the tab says why each asset was not recommended.
+
+### Run the tests from the terminal
+
+```powershell
+$env:PYTHONPATH="src"
+python -m pytest -q
+python -m pytest tests\unit\recommendation_agent -q
 ```
 
 ### Credits
