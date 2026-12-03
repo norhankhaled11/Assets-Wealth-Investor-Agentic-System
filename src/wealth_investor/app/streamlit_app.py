@@ -1033,7 +1033,11 @@ def _analysis_frame(analyses) -> pd.DataFrame:
     return pd.DataFrame([{
         "Symbol": item.symbol,
         "Model": item.best_model,
-        "Next day": f"{item.predicted_next_return:+.2%}",
+        "Forecast used": f"{item.predicted_next_return:+.2%}",
+        "Forecast source": "Live estimate" if item.provisional_next_return is not None else "Daily history",
+        "Last saved price": opt(item.last_stored_price, ",.2f"),
+        "Price time": item.price_time,
+        "Live status": item.live_status,
         "Yearly": f"{item.expected_return:+.1%}",
         "Confidence": f"{item.confidence:.0%}",
         "Volatility": f"{item.annual_volatility:.1%}",
