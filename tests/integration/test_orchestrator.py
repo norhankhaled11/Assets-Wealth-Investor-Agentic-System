@@ -26,9 +26,13 @@ def run(user="moderate", **kwargs):
 
 def test_full_pipeline_offline(tmp_path):
     db = tmp_path / "run.sqlite3"
-    out = run(db_path=db)
+    progress = []
+    out = run(db_path=db, on_progress=lambda stage, status: progress.append((stage, status)))
 
     assert out.guard_status == "APPROVED"
+    assert [stage for stage, _ in progress] == ["data", "analysis", "risk", "debate", "decision", "guard"]
+    assert [status for _, status in progress[:4]] == ["completed"] * 4
+    assert progress[-1] == ("guard", "approved")
     assert {d.symbol for d in out.debates} == set(TYPES)
     assert out.ratings and out.explanation
     assert sum(a.amount for a in out.approved_actions

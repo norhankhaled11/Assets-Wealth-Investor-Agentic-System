@@ -1,27 +1,12 @@
-"""WealthGuard control room (Streamlit).
-
-Run from the repo root:
-
-    streamlit run src/wealth_investor/app/streamlit_app.py
-
-Four pages:
-    Live market      what the data agents are collecting (read-only dashboard)
-    My portfolio     what you own and the limits the Safety Guard enforces
-    Run the agents   your instruction, the agent chain, and the results
-    Tests            run the project's automated tests
-
-Nothing here places a trade. The pipeline is the existing orchestrator.
-"""
+"""Goal-first Streamlit interface for the WealthGuard practice simulator."""
 
 from __future__ import annotations
 
 import html
-import os
 import sqlite3
-import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 import streamlit as st
@@ -29,1384 +14,370 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
-from wealth_investor.agents.decision_agent import (  # noqa: E402
-    PortfolioState,
-    RiskLevel,
-    UserProfile,
-    parse_goal,
-)
-from wealth_investor.agents.decision_agent.explanations import money  # noqa: E402
-from wealth_investor.agents.decision_agent.goal_parser import (  # noqa: E402
-    DEFAULT_ASSET_SHARE,
-    DEFAULT_STOP_LOSS,
-    DEFAULT_TRANSACTION_SHARE,
-)
-from wealth_investor.agents.decision_agent_ext.llm import (  # noqa: E402
-    answer_question,
-    decision_llm,
-    template_explanation,
-)
-from wealth_investor.common import llm_client  # noqa: E402
-from wealth_investor.common.config import (  # noqa: E402
-    DATABASE_PATH,
-    STALE_AFTER_HOURS,
-    SYMBOLS,
-    load_env,
-)
-from wealth_investor.orchestrator import apply_update, run_pipeline  # noqa: E402
+from wealth_investor.agents.decision_agent import PortfolioState
+from wealth_investor.agents.decision_agent.goal_parser import extract_goal
+from wealth_investor.agents.decision_agent.explanations import money
+from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
+from wealth_investor.orchestrator import run_pipeline
+from wealth_investor.portfolio import paper
 
-
-# ------------------------------------------------------------------ constants
-
-DISCLAIMER = "Educational demo, not financial advice. Nothing is bought or sold."
-
-NAMES = {
-    "SPY": "S&P 500",
-    "QQQ": "Nasdaq 100",
-    "VNQ": "Real estate",
-    "GLD": "Gold",
-    "AAPL": "Apple",
-}
-
-CATEGORY_LABEL = {
-    "stocks": "Stocks and index funds (SPY, QQQ, AAPL)",
-    "property_funds": "Property funds (VNQ)",
-    "commodities": "Commodities (GLD)",
-    "savings": "Bank savings",
-}
-CATEGORY_SHORT = {
-    "stocks": "stocks",
-    "property_funds": "property funds",
-    "commodities": "commodities",
-    "savings": "bank savings",
-}
-CATEGORIES = list(CATEGORY_LABEL)
-DEFAULT_ALLOWED = ["stocks", "property_funds", "savings"]
-
-CHART_COLORS = ["#573dcc", "#087f86", "#b45a19", "#ab3e75", "#35527b"]
-COMPOSITION_COLORS = {
-    "Cash": "#8b96ac",
-    "Savings": "#087f86",
-    "SPY": "#35527b",
-    "QQQ": "#573dcc",
-    "VNQ": "#137653",
-    "GLD": "#b45a19",
-    "AAPL": "#ab3e75",
-}
-
-PRESETS = {
-    "Fresh start": {
-        "cash": 100_000.0, "savings": 0.0, "hold": {}, "peak": None,
-        "note": "$100,000 in cash and nothing invested. The normal first run.",
-    },
-    "Already invested": {
-        "cash": 20_000.0, "savings": 20_000.0,
-        "hold": {"SPY": 30_000.0, "VNQ": 20_000.0, "AAPL": 10_000.0}, "peak": None,
-        "note": "Money spread across cash, savings and three funds. Shows how the plan adjusts what you already own.",
-    },
-    "Drawdown drill": {
-        "cash": 0.0, "savings": 0.0,
-        "hold": {"SPY": 40_000.0, "QQQ": 20_000.0, "VNQ": 28_000.0}, "peak": 100_000.0,
-        "note": "Worth $88,000 after a fall from a $100,000 peak. The Safety Guard should halt all trading.",
-    },
-    "Too concentrated": {
-        "cash": 40_000.0, "savings": 0.0, "hold": {"SPY": 60_000.0}, "peak": None,
-        "note": "60% of the money sits in SPY, above the 40% limit. The plan should sell some of it.",
-    },
-}
-
-EXAMPLES = [
-    ("Growth, limited loss", "I want growth but can't lose more than 10%"),
-    ("Play it safe", "I want to protect my savings and keep risk low"),
-    ("Go for growth", "I want maximum growth and can accept a 20% drop"),
-]
-
-RULE_NAMES = {
-    "STOP_LOSS_HALT": "Stop-loss reached",
-    "ASSET_NOT_ALLOWED": "Asset type not allowed",
-    "TRANSACTION_LIMIT": "Trade too large",
-    "ASSET_SHARE_LIMIT": "Too much in one asset",
-    "INSUFFICIENT_BALANCE": "Not enough money",
-}
-
-TEST_SUITES = {
-    "All tests": "tests",
-    "Data agent": "tests/unit/data_agent",
-    "Fundamental and social data": "tests/unit/data_agents",
-    "Analysis agent": "tests/unit/analysis_agent",
-    "Decision agent": "tests/unit/decision_agent",
-    "Decision extensions": "tests/unit/decision_agent_ext",
-    "Safety Guard": "tests/unit/safety_guard",
-    "Bull and bear debate": "tests/unit/research",
-    "Pipeline": "tests/unit/pipeline",
-    "Integration": "tests/integration",
-}
-TEST_NOTES = {
-    "All tests": "Everything below, in one run. Takes the longest.",
-    "Data agent": "Price bars, news scoring and bank-rate parsing.",
-    "Fundamental and social data": "P/E, dividends and crowd mood, with the network mocked.",
-    "Analysis agent": "The forecasting models and the risk numbers.",
-    "Decision agent": "Scoring, allocation and the goal parser.",
-    "Decision extensions": "Debate-aware planning, the recommendation and the language-model checks.",
-    "Safety Guard": "The five rules, the stop-loss and the revision report.",
-    "Bull and bear debate": "Arguments, rebuttals and the five-level rating.",
-    "Pipeline": "The block, revise and re-check loop and a full round.",
-    "Integration": "Analysis into decision, and the whole orchestrator.",
-}
-
-
-# ------------------------------------------------------------------ style
-
-CSS = """
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+STYLE = """
+<style>
 :root{
-  --canvas:#f5f6fa;--plate:#fff;--ink:#161c30;--steel:#46516d;--muted:#58637d;
-  --line:#e1e5ef;--signal:#573dcc;--warning:#9a6200;--stop:#b62846;--go:#137653;
-  --tint:#f0edff;--radius:18px;--shadow:0 8px 24px rgba(30,40,72,.06);
-  --body:'DM Sans','Segoe UI',system-ui,sans-serif
+  --paper:#f8f9f4;--card:#fff;--ink:#192821;--muted:#53665b;--rule:#dce5db;
+  --green:#176044;--mint:#d8f3e4;--amber:#805200;--red:#a12c3d;
 }
-.stApp{background:var(--canvas);color:var(--ink);font-family:var(--body)}
-.stButton>button,textarea,input{font-family:var(--body)}
-.block-container{max-width:1280px;padding-top:2.6rem;padding-bottom:3rem}
-header[data-testid="stHeader"]{background:transparent}
-#MainMenu,footer{visibility:hidden}
-
-.wg-mast{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-.wg-brand{display:flex;align-items:center;gap:.8rem}
-.wg-mark{width:40px;height:40px;flex:none;border-radius:13px;background:linear-gradient(150deg,#806aff,#4930b6);box-shadow:0 5px 14px #573dcc40;display:grid;place-items:center}
-.wg-mark::before{content:"W";color:#fff;font:700 1.2rem var(--body)}
-.wg-name{font:700 1.7rem/1.1 var(--body);letter-spacing:-.045em}
-.wg-sub{color:var(--muted);font-size:.88rem;margin-top:.2rem}
-.wg-last{color:var(--steel)}
-.wg-last b{font:700 1.25rem var(--body);margin-left:.3rem}
-
-.wg-wire{color:#fff;background:radial-gradient(ellipse at 100% 0%,#3c327a 0%,transparent 58%),#191c36;border-radius:var(--radius);padding:1.25rem 1.55rem;margin:1rem 0 .75rem;box-shadow:0 10px 26px #181c3629}
-.wg-wire-title{font:700 1.04rem var(--body)}
-.wg-wire-text{color:#d7d9ed;font-size:.88rem;margin-top:.25rem}
-.wg-track{position:relative;height:7px;background:#ffffff30;border-radius:9px;margin:1.05rem 0 .7rem}
-.wg-used{position:absolute;left:0;top:0;bottom:0;border-radius:9px;background:#62dfb1;transition:width .3s ease}
-.wg-used.warn{background:#c99700}
-.wg-used.bad{background:var(--stop)}
-.wg-halt{position:absolute;right:0;top:0;bottom:0;width:9%;background:#f69bb1;border-radius:0 9px 9px 0}
-.wg-pin{position:absolute;top:-3px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px #a392ff85;transition:left .3s ease}
-.wg-foot{display:flex;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap;color:#d7d9ed;font-size:.8rem}
-.wg-foot b{color:#fff;font-weight:700}
-
-.wg-page{margin:.3rem 0 1.1rem}
-.wg-h{font:700 clamp(1.7rem,4vw,2.35rem)/1.1 var(--body);letter-spacing:-.05em}
-.wg-lede{color:var(--steel);max-width:66ch;margin-top:.4rem;line-height:1.45}
-.wg-ptitle{font:700 1.16rem/1.25 var(--body);letter-spacing:-.025em;margin:0 0 .5rem}
-.wg-hint{color:var(--muted);font-size:.92rem;margin:.2rem 0 .6rem;line-height:1.4}
-
-div[class*="st-key-plate_"]{background:var(--plate);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:1.25rem 1.4rem}
-div.st-key-plate_ask{border-color:#d5ccfa}
-
-.wg-tag{--c:#7c89a3;position:relative;display:inline-block;min-width:160px;background:var(--plate);border:1px solid var(--line);border-radius:14px;padding:.8rem 1.15rem .75rem 2.5rem;font:700 1.3rem/1 var(--body)}
-.wg-tag::before{content:"";position:absolute;left:1rem;top:1.1rem;width:.8rem;height:.8rem;border-radius:50%;background:var(--canvas);border:2px solid var(--c)}
-.wg-tag small{display:block;font:500 .92rem var(--body);color:var(--muted);margin-top:.35rem}
-.wg-tag.ok{--c:var(--go)}
-.wg-tag.bad{--c:var(--stop)}
-.wg-tag.warn{--c:var(--warning)}
-
-.wg-table{width:100%;border-collapse:collapse;background:var(--plate)}
-.wg-table th{font:700 .82rem var(--body);color:var(--steel);text-align:left;padding:.75rem .85rem;border-bottom:1px solid var(--line);background:var(--canvas)}
-.wg-table td{padding:.6rem .8rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:baseline}
-.wg-table .num{text-align:right}
-.wg-board{border:1px solid var(--line)}
-.wg-board td{padding:.8rem .9rem}
-.wg-board .sym{font:700 .95rem var(--body)}
-.wg-board .nm{color:var(--muted);margin-left:.5rem}
-.wg-board .px{font:700 1.18rem var(--body)}
-.wg-board .src{display:block;color:var(--muted);font-size:.8rem;text-align:right}
-.wg-code{color:var(--muted);font-size:.85rem;margin-left:.4rem}
-.up{color:var(--go)}
-.down{color:var(--stop)}
-.flat{color:var(--muted)}
-.amber{color:var(--warning)}
-
-.wg-feeds{list-style:none;margin:0;padding:0}
-.wg-feeds li{display:flex;gap:.7rem;align-items:flex-start;padding:.6rem 0;border-bottom:1px solid var(--line)}
-.wg-dot{flex:none;width:.7rem;height:.7rem;margin-top:.45rem;border-radius:50%;background:#9aa7ae}
-.wg-dot.ok{background:var(--go)}
-.wg-dot.warn{background:var(--warning)}
-.wg-dot.bad{background:var(--stop)}
-.wg-feeds b{font:600 1.15rem var(--body)}
-.wg-feeds span{color:var(--steel);font-size:.95rem}
-
-.wg-chain{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.6rem;margin:.6rem 0 1rem}
-.wg-step{border:1px solid var(--line);border-top:3px solid var(--line);background:var(--plate);border-radius:12px;padding:.65rem .8rem}
-.wg-step.done{border-top-color:var(--go)}
-.wg-step.warn{border-top-color:var(--warning)}
-.wg-step.fail{border-top-color:var(--stop)}
-.wg-step b{display:block;font:700 .9rem var(--body)}
-.wg-step span{color:var(--steel);font-size:.8rem}
-
-.wg-limits{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .7rem}
-.wg-limit{background:var(--tint);border-radius:8px;padding:.35rem .65rem;font-size:.86rem}
-.wg-limit b{font:700 .86rem var(--body);margin-right:.35rem}
-.wg-plain{color:var(--steel);font-size:.95rem;margin:.2rem 0}
-
-.wg-bar{display:flex;height:14px;background:var(--line);margin:.3rem 0 .6rem;border-radius:8px;overflow:hidden}
-.wg-seg{height:100%}
-.wg-legend{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;color:var(--steel);font-size:.92rem;margin-bottom:1rem}
-.wg-legend i{display:inline-block;width:.7rem;height:.7rem;margin-right:.4rem}
-.wg-notes{list-style:none;margin:.8rem 0 0;padding:0}
-.wg-notes li{padding:.35rem 0;color:var(--steel);font-size:.95rem}
-.wg-notes b{color:var(--ink);font-weight:600;margin-right:.4rem}
-
-.wg-news{list-style:none;margin:0;padding:0}
-.wg-news li{display:grid;grid-template-columns:4rem 3.4rem 1fr auto;gap:.8rem;padding:.65rem 0;border-bottom:1px solid var(--line);align-items:baseline}
-.wg-news .sym{font:700 1.15rem var(--body)}
-.wg-news .mood{font-variant-numeric:tabular-nums;font-weight:600}
-.wg-news a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
-.wg-news a:hover{border-bottom-color:var(--ink)}
-.wg-news .when{color:var(--muted);font-size:.85rem}
-.wg-debate{font:700 1.5rem var(--body)}
-.wg-debate span{margin-left:.5rem}
-.wg-foottxt{color:var(--muted);font-size:.88rem;margin-top:2.2rem;border-top:1px solid var(--line);padding-top:.8rem}
-
-.stTabs [data-baseweb="tab-list"]{gap:.35rem;padding:.25rem;border:1px solid var(--line);border-radius:12px;background:var(--plate)}
-.stTabs [data-baseweb="tab"]{padding:.55rem .8rem;background:transparent;height:auto;border-radius:8px}
-.stTabs [data-baseweb="tab"] p{font:600 .91rem var(--body);color:var(--steel)}
-.stTabs [aria-selected="true"] p{color:var(--signal)}
-.stTabs [data-baseweb="tab-highlight"]{display:none}
-.stTabs [data-baseweb="tab-border"]{display:none}
-.stTabs [aria-selected="true"]{background:var(--tint)}
-.stTabs [data-baseweb="tab"]:hover{background:var(--canvas)}
-.stTabs [data-baseweb="tab"]:focus-visible,.stButton>button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
-
-.stButton>button{border-radius:9px;border:1px solid var(--line);background:var(--plate);color:var(--ink);padding:.45rem .85rem;min-height:42px}
-.stButton>button p{font:700 .88rem var(--body)}
-.stButton>button:hover{background:var(--tint);color:var(--signal);border-color:#bfb3f3}
-.stButton>button[data-testid="stBaseButton-primary"]{background:var(--signal);color:#fff;border-color:var(--signal)}
-.stButton>button[data-testid="stBaseButton-primary"]:hover{background:#4730b5;color:#fff;border-color:#4730b5}
-.stButton>button:disabled{opacity:.45}
-[data-testid="stMetricLabel"] p{color:var(--steel);font-size:.95rem}
-[data-testid="stMetricValue"]{font:600 2rem var(--body);font-variant-numeric:tabular-nums}
-[data-testid="stAlert"]{border-radius:12px}
-[data-testid="stExpander"] details{border-radius:12px;border:1px solid var(--line);background:var(--plate)}
-
-@media (max-width:900px){.wg-chain{grid-template-columns:repeat(2,1fr)}.wg-news li{grid-template-columns:3.5rem 3rem 1fr}.wg-news .when{display:none}}
-@media (max-width:520px){
-  .block-container{padding-top:1.4rem}
-  .wg-wire,div[class*="st-key-plate_"]{padding:1rem}
-  .wg-foot{font-size:.75rem}
-  .stTabs [data-baseweb="tab"]{padding:.5rem .6rem}
-  .wg-table{display:block;overflow-x:auto}
-  .wg-board .nm{display:block;margin-left:0}
+.stApp{background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums}
+[data-testid="stHeader"]{background:transparent}
+[data-testid="stToolbar"],#MainMenu,footer{visibility:hidden}
+.block-container{max-width:790px;padding-top:2rem;padding-bottom:4rem}
+.wg-brand{display:flex;align-items:center;gap:.55rem;font-weight:750;font-size:1.1rem;letter-spacing:-.035em}
+.wg-brand i{display:grid;place-items:center;width:29px;height:29px;border-radius:50%;background:#173c2f;color:#fff;font-size:.8rem;font-style:normal}
+.wg-mode{font-size:.75rem;font-weight:650;color:#265440;background:#e7efe6;border-radius:999px;padding:.25rem .6rem;margin-left:.3rem}
+.wg-hero{padding:clamp(2.2rem,8vw,4.6rem) 0 1.5rem;text-align:center}
+.wg-hero h1{padding:0;margin:0 auto;font-size:clamp(2.05rem,6.5vw,4.2rem);line-height:1.04;letter-spacing:-.075em;color:var(--ink);font-weight:750}
+.wg-hero h1 em{font:italic 500 1.06em/1.03 Georgia,serif;color:var(--green);letter-spacing:-.065em}
+.wg-hero p{max-width:46ch;margin:1rem auto 0;color:var(--muted);font-size:1rem;line-height:1.55}
+.wg-heading{margin:1.25rem 0 .15rem;font-size:clamp(1.6rem,4vw,2.3rem);font-weight:750;letter-spacing:-.055em}
+.wg-summary{margin:0;padding:0;list-style:none;border-top:1px solid var(--rule)}
+.wg-row{display:flex;align-items:center;gap:.8rem;padding:.75rem .05rem;border-bottom:1px solid var(--rule)}
+.wg-dot{display:grid;place-items:center;flex:none;width:25px;height:25px;border-radius:50%;background:#e9eee8;color:#53665b;font-weight:750;font-size:.84rem}
+.wg-row.good .wg-dot{background:var(--mint);color:var(--green)}
+.wg-row.bad .wg-dot{background:#fde9ed;color:var(--red)}
+.wg-row.warn .wg-dot{background:#fff0d4;color:var(--amber)}
+.wg-row.current .wg-dot{background:#176044;color:white}
+.wg-row strong{font-size:.94rem}
+.wg-status{margin-left:auto;text-align:right;color:var(--muted);font-size:.78rem;font-weight:650}
+.wg-row.good .wg-status{color:var(--green)}
+.wg-row.bad .wg-status{color:var(--red)}
+.wg-row.warn .wg-status{color:var(--amber)}
+.wg-balance{background:#e8f3e9;border:1px solid #d4e6d7;border-radius:18px;padding:1.15rem 1.25rem;margin:.25rem 0 .7rem}
+.wg-balance span{display:block;color:var(--muted);font-size:.78rem;font-weight:650}
+.wg-balance strong{font-size:clamp(1.55rem,5vw,2.5rem);letter-spacing:-.055em}
+.wg-balance b{display:block;font-size:.95rem;margin-top:.15rem}
+.wg-gain{color:var(--green)}.wg-loss{color:var(--red)}
+[data-testid="stForm"]{background:var(--card);border:1px solid var(--rule);border-radius:18px;padding:1.05rem 1.25rem;box-shadow:0 12px 30px #243c2609}
+[data-baseweb="textarea"],[data-baseweb="input"]{border-color:#cbd8cd;border-radius:10px}
+[data-baseweb="textarea"] textarea{font-size:1rem;line-height:1.55}
+[data-testid^="stBaseButton"]{border-radius:10px;min-height:42px;font-weight:650}
+[data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"]{background:var(--green);border-color:var(--green);color:white}
+[data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-primaryFormSubmit"]:hover{background:#104630;border-color:#104630;color:white}
+[data-testid="stExpander"] details{border:1px solid var(--rule);background:var(--card);border-radius:13px}
+@media(max-width:540px){
+  .block-container{padding-top:1rem}
+  .wg-hero{padding-top:2.3rem}
+  .wg-row strong{font-size:.86rem}
+  .wg-status{font-size:.72rem}
+  [data-testid="stForm"]{padding:.85rem}
 }
-@media (prefers-reduced-motion:reduce){.wg-used,.wg-pin{transition:none}}
-[data-testid="stWidgetLabel"] p,label{color:var(--ink)}
-[data-baseweb="input"],[data-baseweb="select"]>div,[data-baseweb="textarea"]{background:#fff;border-color:var(--line)}
-textarea,input{color:var(--ink)}
-[data-testid="stExpander"] summary p{font-weight:600;color:var(--ink)}
+</style>
 """
 
+STAGES = (
+    ("data", "Market data"),
+    ("analysis", "Investment analysis"),
+    ("risk", "Risk calculation"),
+    ("debate", "Debate and ratings"),
+    ("decision", "Investment decision"),
+    ("guard", "Safety check"),
+    ("monitor", "Portfolio monitoring"),
+)
+STATUSES = {
+    "completed": ("good", "Done", "&#10003;"),
+    "approved": ("good", "Approved", "&#10003;"),
+    "monitoring": ("good", "Monitoring", "&#10003;"),
+    "unavailable": ("warn", "Unavailable", "!"),
+    "no_action": ("warn", "No action needed", "&#8212;"),
+    "skipped": ("warn", "Skipped", "&#8212;"),
+    "blocked": ("bad", "Blocked", "!"),
+    "halted": ("bad", "Halted", "!"),
+    "failed": ("bad", "Failed", "!"),
+    "running": ("current", "In progress", "&#8230;"),
+    "waiting": ("", "Waiting", "&#183;"),
+}
+ASSET_LABELS = {"stocks": "Stocks & equity funds", "property_funds": "Property funds",
+                "commodities": "Commodities", "savings": "Bank savings"}
+DATA_ERRORS = (ValueError, sqlite3.Error)
 
-# ------------------------------------------------------------------ small helpers
 
-def esc(value) -> str:
+def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def md(markup: str) -> None:
-    st.markdown(markup, unsafe_allow_html=True)
+def markup(value: str) -> None:
+    st.markdown(value, unsafe_allow_html=True)
 
 
-def plain(text: str) -> str:
-    """Stop dollar amounts from being read as maths by the markdown renderer."""
-    return str(text).replace("$", "\\$")
+def heading(text: str) -> None:
+    markup(f'<h2 class="wg-heading">{esc(text)}</h2>')
 
 
-def _age_minutes(stamp) -> float | None:
-    try:
-        then = pd.to_datetime(stamp, utc=True)
-        minutes = (pd.Timestamp.now(tz="UTC") - then).total_seconds() / 60
-    except Exception:
-        return None
-    return None if pd.isna(minutes) else float(minutes)
+def signed(value: float) -> str:
+    return f"{'+' if value >= 0 else '-'}{money(abs(value))}"
 
 
-def _ago(minutes: float | None) -> str:
-    if minutes is None:
-        return "at an unknown time"
-    if minutes < 1:
-        return "just now"
-    if minutes < 90:
-        return f"{int(minutes)} min ago"
-    if minutes < 48 * 60:
-        return f"{minutes / 60:.0f} h ago"
-    return f"{minutes / 1440:.0f} days ago"
+def checklist(events: dict[str, str], *, running: bool = False) -> str:
+    active = next((stage for stage, _ in STAGES if stage != "monitor" and stage not in events), None)
+    rows = []
+    for stage, label in STAGES:
+        state = events.get(stage, "running" if running and stage == active else "waiting")
+        color, status, mark = STATUSES[state]
+        rows.append(
+            f'<li class="wg-row {color}"><span class="wg-dot" aria-hidden="true">{mark}</span>'
+            f'<strong>{esc(label)}</strong><span class="wg-status">{esc(status)}</span></li>'
+        )
+    return '<ul class="wg-summary" aria-label="Agent checklist" aria-live="polite">' + "".join(rows) + '</ul>'
 
 
-def _page_head(title: str, text: str) -> None:
-    md(f'<div class="wg-page"><div class="wg-h">{esc(title)}</div><div class="wg-lede">{esc(text)}</div></div>')
+def portfolio_snapshot(account: paper.Account) -> tuple[dict, PortfolioState, pd.DataFrame, float]:
+    quotes = paper.saved_quotes()
+    history, peak = paper.observe(account, quotes)
+    return quotes, account.portfolio(quotes), history, peak
 
 
-def _ptitle(text: str) -> None:
-    md(f'<div class="wg-ptitle">{esc(text)}</div>')
-
-
-def _hint(text: str) -> None:
-    md(f'<div class="wg-hint">{esc(text)}</div>')
-
-
-# ------------------------------------------------------------------ portfolio state
-
-def _total_value() -> float:
+def goal_page() -> None:
     s = st.session_state
-    return float(s.v_cash + s.v_savings + sum(s[f"v_hold_{sym}"] for sym in SYMBOLS))
-
-
-def _peak_value() -> float:
-    s = st.session_state
-    total = _total_value()
-    return total if s.v_peak_auto else max(float(s.v_peak), total)
-
-
-def _risk_default(table: dict, level: str) -> int:
-    return int(round(table[RiskLevel(level)] * 100))
-
-
-def _apply_preset(name: str) -> None:
-    s = st.session_state
-    preset = PRESETS[name]
-    s.v_cash = float(preset["cash"])
-    s.v_savings = float(preset["savings"])
-    for sym in SYMBOLS:
-        s[f"v_hold_{sym}"] = float(preset["hold"].get(sym, 0.0))
-    total = _total_value()
-    s.v_halted = False
-    if preset["peak"] is None:
-        s.v_peak_auto = True
-        s.v_peak = float(total)
-    else:
-        s.v_peak_auto = False
-        s.v_peak = float(preset["peak"])
-    s.v_risk = "moderate"
-    s.v_share = _risk_default(DEFAULT_ASSET_SHARE, "moderate")
-    s.v_stop = _risk_default(DEFAULT_STOP_LOSS, "moderate")
-    s.v_tx = max(1.0, round(total * DEFAULT_TRANSACTION_SHARE, 2))
-    s.v_allowed = list(DEFAULT_ALLOWED)
-    if "d_goal" in s:
-        s.last_goal = s.d_goal.strip()
-
-
-def _on_risk_change() -> None:
-    s = st.session_state
-    s.v_share = _risk_default(DEFAULT_ASSET_SHARE, s.v_risk)
-    s.v_stop = _risk_default(DEFAULT_STOP_LOSS, s.v_risk)
-
-
-def _load_profile(profile: UserProfile) -> None:
-    """Copy a profile into the My portfolio controls (call only from callbacks)."""
-    s = st.session_state
-    s.v_risk = profile.risk_level.value
-    s.v_share = max(5, min(100, int(round(profile.max_asset_share * 100))))
-    s.v_stop = max(1, min(50, int(round(profile.stop_loss * 100))))
-    s.v_tx = max(1.0, float(profile.max_per_transaction))
-    allowed = [c for c in profile.allowed_categories if c in CATEGORIES]
-    s.v_allowed = allowed or list(DEFAULT_ALLOWED)
-
-
-def _build_profile() -> UserProfile:
-    s = st.session_state
-    return UserProfile(
-        balance=_total_value(),
-        risk_level=RiskLevel(s.v_risk),
-        max_per_transaction=float(s.v_tx),
-        max_asset_share=s.v_share / 100,
-        stop_loss=s.v_stop / 100,
-        allowed_categories=list(s.v_allowed),
-        goal=s.d_goal.strip(),
-    )
-
-
-def _build_portfolio() -> PortfolioState:
-    s = st.session_state
-    holdings = {sym: float(s[f"v_hold_{sym}"]) for sym in SYMBOLS if s[f"v_hold_{sym}"] > 0}
-    return PortfolioState(
-        cash=float(s.v_cash),
-        savings=float(s.v_savings),
-        holdings=holdings,
-        trading_halted=bool(s.v_halted),
-    )
-
-
-def _problems() -> list[str]:
-    s = st.session_state
-    found = []
-    if _total_value() <= 0:
-        found.append("Your portfolio is empty. Add some money on the My portfolio page.")
-    if not s.v_allowed:
-        found.append("No asset types are allowed. Pick at least one on the My portfolio page.")
-    return found
-
-
-def _init_state() -> None:
-    s = st.session_state
-    if "v_cash" not in s:
-        _apply_preset("Fresh start")
-    s.setdefault("d_goal", "I want growth but can't lose more than 10%")
-    s.setdefault("last_goal", s.d_goal.strip())
-    s.setdefault("d_llm", llm_client.available())
-    s.setdefault("d_offline", False)
-    s.setdefault("out", None)
-    s.setdefault("profile_used", None)
-    s.setdefault("chat", [])
-    s.setdefault("pending", None)
-    s.setdefault("notice", None)
-    s.setdefault("queued", False)
-    s.setdefault("run_error", None)
-    s.setdefault("wire_tick", 0)
-    s.setdefault("wire_window", "6 months")
-    s.setdefault("wire_symbol", SYMBOLS[0])
-    s.setdefault("bench_suite", "All tests")
-    s.setdefault("bench_explain", True)
-    s.setdefault("bench", None)
-
-
-# ------------------------------------------------------------------ callbacks
-
-def _set_goal(text: str) -> None:
-    st.session_state.d_goal = text
-
-
-def _interpret(goal: str) -> None:
-    s = st.session_state
-    llm = None
-    if s.d_llm:
+    markup('<section class="wg-hero"><h1>Start with a goal.<br><em>Know your limits.</em></h1>'
+           '<p>Tell us what you want your money to do. WealthGuard will turn your goal into a practice investment plan.</p></section>')
+    with st.form("goal_form"):
+        goal = st.text_area("What is your investing goal?", value=s.get("saved_goal", ""),
+                            placeholder="I have $50,000 to invest at moderate risk. Keep each trade under "
+                            "$10,000, put no more than 25% in any one investment, and stop trading if my "
+                            "portfolio falls 10%. Use stocks and savings only.",
+                            height=120)
+        submitted = st.form_submit_button("Review my goal", type="primary", width="stretch")
+    if submitted:
+        if not goal.strip():
+            st.error("Enter a goal to continue.")
+            return
         try:
-            llm = decision_llm()
-        except Exception:
-            llm = None
+            profile, _ = extract_goal(goal.strip())
+        except ValueError as error:
+            message = str(error)
+            st.error(message if message.startswith("Include these details") else
+                     "An amount or percentage in your goal is out of range. Check the numbers and try again.")
+            return
+        if not profile.allowed_categories:
+            st.error("Your goal excludes all supported investments. Update it to allow at least one.")
+            return
+        if profile.balance < 1:
+            st.error("Mention a practice budget of at least $1.")
+            return
+        s.saved_goal = goal.strip()
+        s.profile = profile
+        s.page = "review"
+        st.rerun()
+
+
+def review_page() -> None:
+    s = st.session_state
+    profile = s.profile
+    heading("What we understood")
+    st.text(profile.goal)
+    settings = (
+        ("Investment budget", money(profile.balance)),
+        ("Risk level", profile.risk_level.value.title()),
+        ("Largest trade", money(profile.max_per_transaction)),
+        ("Most in one investment", f"{profile.max_asset_share:.2%}"),
+        ("Stop-loss threshold", f"{profile.stop_loss:.2%}"),
+        ("Allowed investments", ", ".join(ASSET_LABELS[c] for c in profile.allowed_categories)),
+    )
+    rows = []
+    for label, value in settings:
+        rows.append(f'<li class="wg-row"><strong>{esc(label)}</strong>'
+                    f'<span class="wg-status">{esc(value)} &middot; From your goal</span></li>')
+    markup('<ul class="wg-summary">' + "".join(rows) + '</ul>')
+    submitted = st.button("Run my plan", type="primary", width="stretch")
+    if st.button("Back to my goal", type="tertiary"):
+        s.page = "goal"
+        st.rerun()
+    if submitted:
+        s.page = "run"
+        st.rerun()
+
+
+def run_page(account: paper.Account | None) -> None:
+    s = st.session_state
+    heading("Building your plan")
+    progress = st.empty()
+    events: dict[str, str] = {}
+    progress.markdown(checklist(events, running=True), unsafe_allow_html=True)
+
+    def update(stage: str, status: str) -> None:
+        events[stage] = status
+        progress.markdown(checklist(events, running=True), unsafe_allow_html=True)
+
+    profile = s.profile
     try:
-        profile = parse_goal(
-            goal,
-            max(_total_value(), 1.0),
-            llm=llm,
-            allowed_categories=list(s.v_allowed) or None,
-        )
+        s.separate_budget = False
+        if account is None:
+            portfolio, peak = PortfolioState(cash=profile.balance), profile.balance
+        else:
+            _, portfolio, _, peak = portfolio_snapshot(account)
+            current_balance = portfolio.total_value()
+            if round(profile.balance, 2) != round(current_balance, 2):
+                s.separate_budget = True
+                portfolio, peak = PortfolioState(cash=profile.balance), profile.balance
+        output = run_pipeline(profile, portfolio=portfolio, peak_value=peak,
+                              use_llm=False, on_progress=update)
     except Exception as error:
-        s.notice = ("error", f"Could not turn that sentence into limits: {error}")
-        return
-    _load_profile(profile)
-    s.last_goal = goal
-    how = "with the language model" if llm is not None else "with keyword rules"
-    s.notice = ("ok", f"Limits updated from your sentence ({how}). Check them on My portfolio.")
-
-
-def _on_preview() -> None:
-    goal = st.session_state.d_goal.strip()
-    if not goal:
-        st.session_state.notice = ("warn", "Write a sentence first.")
-        return
-    _interpret(goal)
-
-
-def _on_run() -> None:
-    s = st.session_state
-    goal = s.d_goal.strip()
-    # A new sentence replaces the limits before the run; an unchanged one does not.
-    if goal and goal != s.last_goal:
-        _interpret(goal)
-    s.queued = True
-
-
-def _queue_update(update: dict) -> None:
-    s = st.session_state
-    base = s.profile_used or _build_profile()
-    _load_profile(apply_update(base, update))
-    s.last_goal = s.d_goal.strip()
-    s.pending = None
-    s.queued = True
-
-
-def _decline_pending() -> None:
-    s = st.session_state
-    s.chat = s.chat + [{"role": "agent", "text": "Kept the current plan."}]
-    s.pending = None
-
-
-def _bump_wire() -> None:
-    st.session_state.wire_tick += 1
-
-
-# ------------------------------------------------------------------ header and tripwire
-
-def _masthead() -> None:
-    out = st.session_state.out
-    last = ""
-    if out is not None:
-        cls = {"APPROVED": "up", "BLOCKED": "down", "HALTED": "down"}.get(out.guard_status, "amber")
-        last = f'<div class="wg-last">Last run<b class="{cls}">{esc(out.guard_status.title())}</b></div>'
-    md(
-        '<div class="wg-mast"><div class="wg-brand"><div class="wg-mark" aria-hidden="true"></div><div>'
-        '<div class="wg-name">WealthGuard</div>'
-        '<div class="wg-sub">Investment analysis and portfolio planning</div>'
-        f'</div></div>{last}</div>'
-    )
-
-
-def _tripwire() -> None:
-    s = st.session_state
-    total = _total_value()
-    peak = _peak_value()
-    stop = s.v_stop / 100
-    drop = 0.0 if peak <= 0 else max(0.0, (peak - total) / peak)
-    ratio = drop / stop if stop > 0 else 0.0
-    flagged = bool(s.v_halted)
-    pos = min(ratio, 1.0) * 91.0
-    state = "bad" if (ratio >= 1.0 or flagged) else ("warn" if ratio >= 0.5 else "")
-    halt_at = peak * (1 - stop)
-
-    if flagged:
-        text = "Trading is switched off because the halted flag is set on your portfolio."
-    elif ratio >= 1.0:
-        text = (f"The portfolio is down {drop:.1%} from its peak. That is past your {s.v_stop}% limit, "
-                "so the Safety Guard will halt all trading.")
-    else:
-        text = (f"Trading stops if the portfolio falls to {money(halt_at)}, "
-                f"which is {s.v_stop}% below its {money(peak)} peak.")
-
-    now_text = "at its peak" if drop == 0 else f"{drop:.1%} below its peak"
-    md(
-        '<div class="wg-wire">'
-        '<div class="wg-wire-title">Stop-loss tripwire</div>'
-        f'<div class="wg-wire-text">{esc(text)}</div>'
-        '<div class="wg-track">'
-        f'<div class="wg-used {state}" style="width:{pos:.2f}%"></div>'
-        '<div class="wg-halt"></div>'
-        f'<div class="wg-pin" style="left:calc({pos:.2f}% - 2px)"></div>'
-        '</div>'
-        '<div class="wg-foot">'
-        f'<span>Peak <b>{esc(money(peak))}</b></span>'
-        f'<span>Now <b>{esc(money(total))}</b>, {esc(now_text)}</span>'
-        f'<span>Halt at <b>{esc(money(halt_at))}</b></span>'
-        '</div></div>'
-    )
-
-
-# ------------------------------------------------------------------ live market
-
-def _q(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> pd.DataFrame:
-    try:
-        return pd.read_sql_query(sql, conn, params=params)
-    except Exception:
-        return pd.DataFrame()
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def _snapshot(db: str, tick: int) -> dict:
-    keys = ("beats", "bars", "daily", "news", "social", "fund", "heads", "rates")
-    empty = {key: pd.DataFrame() for key in keys}
-    path = Path(db)
-    if not path.is_file():
-        return {**empty, "db": False}
-    try:
-        conn = sqlite3.connect(path, timeout=5)
-    except sqlite3.Error:
-        return {**empty, "db": False}
-
-    now = datetime.now(timezone.utc)
-    since_news = (now - timedelta(days=3)).strftime("%Y-%m-%d")
-    since_daily = (now - timedelta(days=420)).strftime("%Y-%m-%d")
-    try:
-        data = {
-            "beats": _q(conn, "SELECT agent, MAX(beat_at) AS beat_at, status FROM agent_heartbeats GROUP BY agent"),
-            "bars": _q(conn, """
-                SELECT b.symbol, b.close AS last, b.window_end AS at
-                FROM market_bars b
-                JOIN (SELECT symbol, MAX(window_end) AS m FROM market_bars
-                      WHERE interval_seconds = 60 GROUP BY symbol) x
-                  ON x.symbol = b.symbol AND x.m = b.window_end
-                WHERE b.interval_seconds = 60"""),
-            "daily": _q(conn, """
-                SELECT date, symbol, close, adjusted_close, daily_return
-                FROM daily_history WHERE date >= ? ORDER BY symbol, date""", (since_daily,)),
-            "news": _q(conn, """
-                SELECT symbol, AVG(sentiment_score) AS mood, COUNT(*) AS n
-                FROM financial_news WHERE published_at >= ? GROUP BY symbol""", (since_news,)),
-            "social": _q(conn, """
-                SELECT s.symbol, s.score, s.source FROM social_sentiment s
-                JOIN (SELECT symbol, MAX(fetched_at) AS m FROM social_sentiment GROUP BY symbol) l
-                  ON s.symbol = l.symbol AND s.fetched_at = l.m"""),
-            "fund": _q(conn, """
-                SELECT f.symbol, f.trailing_pe, f.dividend_yield FROM fundamentals f
-                JOIN (SELECT symbol, MAX(fetched_at) AS m FROM fundamentals GROUP BY symbol) l
-                  ON f.symbol = l.symbol AND f.fetched_at = l.m"""),
-            "heads": _q(conn, """
-                SELECT symbol, headline, source, url, published_at, sentiment_label, sentiment_score
-                FROM financial_news ORDER BY published_at DESC LIMIT 12"""),
-            "rates": _q(conn, """
-                SELECT bank_name, product_name, annual_rate, minimum_balance, maximum_balance
-                FROM bank_savings_rates ORDER BY minimum_balance"""),
-        }
-    finally:
-        conn.close()
-    return {**data, "db": True}
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def _intraday(db: str, symbol: str, tick: int) -> pd.DataFrame:
-    path = Path(db)
-    if not path.is_file():
-        return pd.DataFrame()
-    try:
-        conn = sqlite3.connect(path, timeout=5)
-    except sqlite3.Error:
-        return pd.DataFrame()
-    try:
-        frame = _q(conn, """
-            SELECT window_end, close FROM market_bars
-            WHERE symbol = ? AND interval_seconds = 60
-            ORDER BY window_end DESC LIMIT 240""", (symbol,))
-    finally:
-        conn.close()
-    return frame.iloc[::-1].reset_index(drop=True)
-
-
-def _quotes(snap: dict) -> list[dict]:
-    bars = snap["bars"].drop_duplicates("symbol").set_index("symbol") if not snap["bars"].empty else None
-    daily = snap["daily"]
-    rows = []
-    for sym in SYMBOLS:
-        closes = daily[daily["symbol"] == sym]["close"].tolist() if not daily.empty else []
-        last, prev, tag = None, None, "daily close"
-        if bars is not None and sym in bars.index:
-            age = _age_minutes(bars.loc[sym, "at"])
-            last = float(bars.loc[sym, "last"])
-            prev = closes[-1] if closes else None
-            tag = "live" if (age is not None and age <= 10) else "last bar"
-        elif closes:
-            last = float(closes[-1])
-            prev = closes[-2] if len(closes) > 1 else None
-        change = None if (last is None or not prev) else last / prev - 1
-        rows.append({"symbol": sym, "last": last, "change": change, "tag": tag})
-    return rows
-
-
-def _mood_cell(value) -> str:
-    if value is None or pd.isna(value):
-        return '<td class="num flat">none</td>'
-    cls = "up" if value > 0.05 else ("down" if value < -0.05 else "flat")
-    return f'<td class="num {cls}">{float(value):+.2f}</td>'
-
-
-def _board_html(snap: dict) -> str:
-    news = {r.symbol: (r.mood, int(r.n)) for r in snap["news"].itertuples()} if not snap["news"].empty else {}
-    social = {r.symbol: float(r.score) for r in snap["social"].drop_duplicates("symbol").itertuples()} if not snap["social"].empty else {}
-    fund = {r.symbol: (r.trailing_pe, r.dividend_yield) for r in snap["fund"].drop_duplicates("symbol").itertuples()} if not snap["fund"].empty else {}
-
-    rows = []
-    for q in _quotes(snap):
-        sym = q["symbol"]
-        if q["last"] is None:
-            price = '<span class="px flat">no data</span>'
-            delta = '<td class="num flat">none</td>'
-        else:
-            price = f'<span class="px">{q["last"]:,.2f}</span><span class="src">{esc(q["tag"])}</span>'
-            change = q["change"]
-            if change is None:
-                delta = '<td class="num flat">none</td>'
-            else:
-                arrow = "▲" if change > 0 else ("▼" if change < 0 else "–")
-                cls = "up" if change > 0 else ("down" if change < 0 else "flat")
-                delta = f'<td class="num {cls}">{arrow} {abs(change):.2%}</td>'
-        mood, count = news.get(sym, (None, 0))
-        news_cell = _mood_cell(mood).replace("</td>", f' <span class="wg-code">({count})</span></td>') if count else _mood_cell(None)
-        pe, dividend = fund.get(sym, (None, None))
-        pe_text = f"{float(pe):.1f}" if pe is not None and pd.notna(pe) else "n/a"
-        div_text = f"{float(dividend):.2%}" if dividend is not None and pd.notna(dividend) else "n/a"
-        rows.append(
-            f'<tr><td><span class="sym">{esc(sym)}</span><span class="nm">{esc(NAMES.get(sym, ""))}</span></td>'
-            f'<td class="num">{price}</td>{delta}{news_cell}{_mood_cell(social.get(sym))}'
-            f'<td class="num">{pe_text}</td><td class="num">{div_text}</td></tr>'
-        )
-    head = ("<tr><th>Asset</th><th class=\"num\">Price (USD)</th><th class=\"num\">Change</th>"
-            "<th class=\"num\">News mood</th><th class=\"num\">Crowd mood</th>"
-            "<th class=\"num\">P/E</th><th class=\"num\">Dividend yield</th></tr>")
-    return f'<table class="wg-table wg-board"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table>'
-
-
-def _feeds_html(beats_df: pd.DataFrame) -> str:
-    beats = {r.agent: (r.beat_at, r.status) for r in beats_df.itertuples()} if not beats_df.empty else {}
-    labels = {
-        "technical": ("Technical agent", "Live trades and one-minute price bars."),
-        "fundamental": ("Fundamental agent", "P/E, dividends and bank savings rates."),
-        "social": ("Social agent", "Crowd mood on each asset."),
-    }
-    items = []
-    for name, limit in STALE_AFTER_HOURS.items():
-        title, what = labels.get(name, (name.title(), ""))
-        row = beats.get(name)
-        if row is None:
-            cls, text = "off", "Has not reported yet."
-        else:
-            age = _age_minutes(row[0])
-            if row[1] != "ok":
-                cls, text = "bad", f"Status {row[1]}, {_ago(age)}."
-            elif age is not None and age > limit * 60:
-                cls, text = "warn", f"Running late, last report {_ago(age)}."
-            else:
-                cls, text = "ok", f"Reporting, last report {_ago(age)}."
-        items.append(f'<li><i class="wg-dot {cls}"></i><div><b>{esc(title)}</b><br><span>{esc(what)} {esc(text)}</span></div></li>')
-    return f'<ul class="wg-feeds">{"".join(items)}</ul>'
-
-
-def _savings_benchmark(rates: pd.DataFrame, total: float):
-    if rates.empty:
-        return None
-    fits = rates[(rates["minimum_balance"] <= total)
-                 & (rates["maximum_balance"].isna() | (total < rates["maximum_balance"]))]
-    row = fits.iloc[-1] if not fits.empty else rates.iloc[-1]
-    return float(row["annual_rate"]), f'{row["bank_name"]}, {row["product_name"]}'
-
-
-def _history_frame(snap: dict, window: str):
-    daily = snap["daily"]
-    if daily.empty:
-        return None
-    pivot = daily.pivot(index="date", columns="symbol", values="adjusted_close")
-    rows = {"3 months": 63, "6 months": 126, "1 year": 252}[window]
-    pivot = pivot.tail(rows).dropna(axis=1, how="all")
-    if pivot.empty:
-        return None
-    rebased = pivot.apply(lambda col: col / col.dropna().iloc[0] * 100)
-    rebased.index = pd.to_datetime(rebased.index)
-    return rebased
-
-
-def _headlines_html(frame: pd.DataFrame) -> str:
-    items = []
-    for r in frame.itertuples():
-        cls = {"positive": "up", "negative": "down"}.get(str(r.sentiment_label), "flat")
-        url = str(r.url or "")
-        head = esc(r.headline)
-        link = (f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{head}</a>'
-                if url.startswith(("http://", "https://")) else head)
-        when = esc(str(r.published_at)[:16].replace("T", " "))
-        items.append(
-            f'<li><span class="sym">{esc(r.symbol)}</span>'
-            f'<span class="mood {cls}">{float(r.sentiment_score):+.2f}</span>'
-            f'<span>{link}</span><span class="when">{when}</span></li>'
-        )
-    return f'<ul class="wg-news">{"".join(items)}</ul>'
-
-
-def _page_market() -> None:
-    s = st.session_state
-    _page_head(
-        "Live market",
-        "What the data agents are collecting right now. This page only reads; it never changes anything.",
-    )
-    snap = _snapshot(str(DATABASE_PATH), s.wire_tick)
-
-    top = st.columns([3, 1])
-    top[0].caption(f"Updated {datetime.now(timezone.utc):%H:%M:%S} UTC. Reads are cached for 10 seconds.")
-    top[1].button("Refresh data", key="wire_refresh", on_click=_bump_wire, width="stretch")
-
-    if not snap["db"]:
-        st.info(
-            "There is no market database yet. Start the data agents in a terminal with "
-            "`python -m wealth_investor.data_agents.runner`. You can still run the agents on the "
-            "Run the agents page with cached prices."
-        )
-        return
-
-    md(_board_html(snap))
-    st.caption(
-        "Change compares the latest price with the previous daily close. Mood runs from -1 (negative) "
-        "to +1 (positive): news is the average of the last three days of headlines, crowd is the latest social score."
-    )
-
-    left, right = st.columns([1, 2])
-    with left:
-        with st.container(key="plate_market_feeds"):
-            _ptitle("Who is reporting")
-            md(_feeds_html(snap["beats"]))
-            bench = _savings_benchmark(snap["rates"], _total_value())
-            if bench is not None:
-                st.metric("Savings rate to beat", f"{bench[0]:.2%}", help=bench[1])
-            else:
-                st.caption("No bank savings rate stored yet.")
-    with right:
-        with st.container(key="plate_market_history"):
-            _ptitle("Price history, starting at 100")
-            st.radio("Window", ["3 months", "6 months", "1 year"], key="wire_window", horizontal=True, label_visibility="collapsed")
-            frame = _history_frame(snap, s.wire_window)
-            if frame is None:
-                st.info("No daily history stored yet. The first pipeline run downloads and caches it.")
-            else:
-                st.line_chart(frame, color=CHART_COLORS[: frame.shape[1]], height=290)
-
-    with st.container(key="plate_market_intraday"):
-        _ptitle("Today's session, one-minute bars")
-        st.radio("Symbol", SYMBOLS, key="wire_symbol", horizontal=True, label_visibility="collapsed")
-        bars = _intraday(str(DATABASE_PATH), s.wire_symbol, s.wire_tick)
-        if bars.empty:
-            st.info(f"No one-minute bars for {s.wire_symbol} yet. They appear while the US market is open and the technical agent is running.")
-        else:
-            bars["time"] = pd.to_datetime(bars["window_end"], utc=True, errors="coerce")
-            st.line_chart(bars.dropna(subset=["time"]).set_index("time")["close"].rename(s.wire_symbol), color=CHART_COLORS[0], height=220)
-
-    _ptitle("Latest headlines")
-    if snap["heads"].empty:
-        st.caption("No headlines stored yet.")
-    else:
-        md(_headlines_html(snap["heads"]))
-
-
-# ------------------------------------------------------------------ my portfolio
-
-def _positions() -> list[tuple[str, float]]:
-    s = st.session_state
-    rows = [("Cash", float(s.v_cash)), ("Savings", float(s.v_savings))]
-    rows += [(sym, float(s[f"v_hold_{sym}"])) for sym in SYMBOLS]
-    return [(name, value) for name, value in rows if value > 0]
-
-
-def _composition_html(parts: list[tuple[str, float]], total: float) -> str:
-    segments = "".join(
-        f'<div class="wg-seg" title="{esc(name)}" style="width:{value / total * 100:.3f}%;'
-        f'background:{COMPOSITION_COLORS.get(name, "#44545f")}"></div>'
-        for name, value in parts
-    )
-    legend = "".join(
-        f'<span><i style="background:{COMPOSITION_COLORS.get(name, "#44545f")}"></i>{esc(name)} {value / total:.0%}</span>'
-        for name, value in parts
-    )
-    return f'<div class="wg-bar">{segments}</div><div class="wg-legend">{legend}</div>'
-
-
-def _positions_html(parts: list[tuple[str, float]], total: float) -> str:
-    share_limit = st.session_state.v_share
-    rows = []
-    for name, value in parts:
-        share = value / total * 100
-        if name == "Cash":
-            verdict, cls = "Cash has no limit", "flat"
-        elif share > share_limit + 1e-6:
-            verdict, cls = f"Over your limit by {share - share_limit:.1f} points", "down"
-        else:
-            verdict, cls = "Within your limit", "up"
-        rows.append(
-            f'<tr><td>{esc(name)}</td><td class="num">{esc(money(value))}</td>'
-            f'<td class="num">{share:.1f}%</td><td class="{cls}">{esc(verdict)}</td></tr>'
-        )
-    head = ('<tr><th>Position</th><th class="num">Amount</th><th class="num">Share of portfolio</th>'
-            f'<th>Against your {share_limit}% limit</th></tr>')
-    return f'<table class="wg-table"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table>'
-
-
-def _page_portfolio() -> None:
-    s = st.session_state
-    _page_head(
-        "My portfolio",
-        "What you own and the rules the Safety Guard enforces. Every run on the Run the agents page uses these numbers.",
-    )
-
-    with st.container(key="plate_try"):
-        _ptitle("Try a scenario")
-        cols = st.columns(len(PRESETS))
-        for col, name in zip(cols, PRESETS):
-            col.button(name, key=f"preset_{name}", on_click=_apply_preset, args=(name,), width="stretch")
-        notes = "".join(f"<li><b>{esc(name)}</b>{esc(p['note'])}</li>" for name, p in PRESETS.items())
-        md(f'<ul class="wg-notes">{notes}</ul>')
-
-    left, right = st.columns([1.15, 1])
-    with left:
-        with st.container(key="plate_holdings"):
-            _ptitle("What you own")
-            a, b = st.columns(2)
-            a.number_input("Cash (USD)", min_value=0.0, step=1000.0, format="%.2f", key="v_cash")
-            b.number_input("Bank savings (USD)", min_value=0.0, step=1000.0, format="%.2f", key="v_savings")
-            _hint("Market positions, valued in USD today.")
-            c1, c2 = st.columns(2)
-            for i, sym in enumerate(SYMBOLS):
-                (c1 if i % 2 == 0 else c2).number_input(
-                    f"{sym}, {NAMES[sym]} (USD)", min_value=0.0, step=1000.0, format="%.2f", key=f"v_hold_{sym}"
-                )
-            _hint("The highest value your portfolio has reached. The stop-loss counts the fall from this number.")
-            p1, p2 = st.columns(2)
-            p1.toggle("Peak equals today's value", key="v_peak_auto")
-            p2.number_input("Peak value (USD)", min_value=0.0, step=1000.0, format="%.2f", key="v_peak",
-                            disabled=bool(s.v_peak_auto))
-            st.toggle("Mark trading as halted", key="v_halted",
-                      help="Simulates a portfolio that already hit its stop-loss. Every trade is refused.")
-
-    with right:
-        with st.container(key="plate_limits"):
-            _ptitle("Your limits")
-            st.radio("Risk appetite", ["conservative", "moderate", "aggressive"], key="v_risk",
-                     horizontal=True, format_func=str.title, on_change=_on_risk_change,
-                     help="Changing this resets the two sliders below to that level's usual values.")
-            st.slider("Most you will hold in one asset (%)", 5, 100, key="v_share", step=1)
-            st.slider("Stop-loss: halt trading after a fall of (%)", 1, 50, key="v_stop", step=1)
-            st.number_input("Largest single trade (USD)", min_value=1.0, step=500.0, format="%.2f", key="v_tx")
-            st.multiselect("Asset types you allow", CATEGORIES, key="v_allowed", format_func=CATEGORY_LABEL.get)
-
-    with st.container(key="plate_reading"):
-        _ptitle("How it adds up")
-        total = _total_value()
-        if total <= 0:
-            st.warning("Add some money above to see how it is split.")
-        else:
-            parts = _positions()
-            md(_composition_html(parts, total))
-            md(_positions_html(parts, total))
-            _hint("An asset above your limit is sold down on the next run.")
-
-
-# ------------------------------------------------------------------ run the agents
-
-def _limits_html() -> str:
-    s = st.session_state
-    allowed = ", ".join(CATEGORY_SHORT[c] for c in s.v_allowed) or "nothing"
-    chips = [
-        ("Risk", s.v_risk.title()),
-        ("Largest trade", money(s.v_tx)),
-        ("Most in one asset", f"{s.v_share}%"),
-        ("Stop-loss", f"{s.v_stop}%"),
-    ]
-    chip_html = "".join(f'<span class="wg-limit"><b>{esc(k)}</b>{esc(v)}</span>' for k, v in chips)
-    return (
-        f'<div class="wg-limits">{chip_html}</div>'
-        f'<div class="wg-plain">Allowed: {esc(allowed)}.</div>'
-        f'<div class="wg-plain">Portfolio {esc(money(_total_value()))}, peak {esc(money(_peak_value()))}.</div>'
-    )
-
-
-def _execute() -> None:
-    s = st.session_state
-    try:
-        profile = _build_profile()
-        portfolio = _build_portfolio()
-        peak = _peak_value()
-        with st.spinner("The agents are working: data, analysis, debate, decision and safety check."):
-            out = run_pipeline(
-                profile,
-                use_llm=bool(s.d_llm),
-                portfolio=portfolio,
-                peak_value=peak,
-                offline=bool(s.d_offline),
-                log=True,
-            )
-    except Exception as error:
+        first_pending = next((stage for stage, _ in STAGES if stage != "monitor" and stage not in events), None)
+        if first_pending is not None:
+            events[first_pending] = "failed"
         s.run_error = f"{type(error).__name__}: {error}"
+        s.output = None
+    else:
+        s.profile = profile
+        s.output = output
+        s.run_error = None
+        s.batch = uuid4().hex
+        s.revision = account.revision if account is not None else 0
+    s.events = events
+    s.page = "result"
+    st.rerun()
+
+
+def apply_plan(account: paper.Account | None) -> None:
+    s = st.session_state
+    out = s.output
+    try:
+        if account is None:
+            # An approved cash-only plan becomes a portfolio only when the user applies it.
+            paper.start(s.profile.balance)
+        paper.apply_plan(s.batch, s.revision, out.plan, out.approved_actions,
+                         s.profile, paper.saved_quotes())
+    except DATA_ERRORS as error:
+        st.error(f"Practice trades could not be recorded. {error}")
         return
-    s.run_error = None
-    s.out = out
-    s.profile_used = out.profile or profile
-    s.chat = []
-    s.pending = None
+    s.events["monitor"] = "monitoring"
+    s.last_profile = s.profile
+    s.page = "monitor"
+    st.rerun()
 
 
-def _analyses(out) -> list:
-    """Forecast rows, when this version of the pipeline returns them (HEAD no longer does)."""
-    return list(getattr(out, "analyses", None) or [])
-
-
-def _chain_html(out) -> str:
-    names = ["Data", "Analysis", "Debate", "Decision", "Safety check", "Explanation"]
+def result_page(account: paper.Account | None) -> None:
+    s = st.session_state
+    out = s.output
+    safety = s.events.get("guard")
+    heading("Plan ready" if safety == "approved" and out and out.approved_actions else "Plan outcome")
+    markup(checklist(s.events))
     if out is None:
-        steps = [(n, "", "not run yet") for n in names]
+        st.error(s.run_error or "The agents did not return a plan.")
     else:
-        used_llm = out.explanation.strip() != template_explanation(out.fact_sheet).strip()
-        guard_cls = {"APPROVED": "done", "BLOCKED": "fail", "HALTED": "fail"}.get(out.guard_status, "warn")
-        steps = [
-            ("Data", "warn" if out.warnings else "done",
-             f"{len(out.warnings)} notice(s)" if out.warnings else "feeds look fine"),
-            ("Analysis", "done" if (_analyses(out) or out.debates) else "fail",
-             f"{len(_analyses(out))} assets" if _analyses(out)
-             else ("fed the debates" if out.debates else "nothing produced")),
-            ("Debate", "done" if out.debates else "fail",
-             f"{len(out.debates)} debates" if out.debates else "none held"),
-            ("Decision", "done" if out.plan.status == "PROPOSED" else "warn",
-             out.plan.status.replace("_", " ").lower()),
-            ("Safety check", guard_cls, f"{out.guard_status.lower()}, {len(out.revisions)} round(s)"),
-            ("Explanation", "done", "language model" if used_llm else "template text"),
-        ]
-    cells = "".join(f'<div class="wg-step {cls}"><b>{esc(n)}</b><span>{esc(t)}</span></div>' for n, cls, t in steps)
-    return f'<div class="wg-chain">{cells}</div>'
-
-
-def _actions_frame(actions) -> pd.DataFrame:
-    return pd.DataFrame([{
-        "Action": a.action.value,
-        "Symbol": a.symbol or "none",
-        "Amount": money(a.amount),
-        "Reason": a.reason,
-    } for a in actions])
-
-
-def _analysis_frame(analyses) -> pd.DataFrame:
-    def opt(value, fmt):
-        return "none" if value is None else format(value, fmt)
-
-    return pd.DataFrame([{
-        "Symbol": item.symbol,
-        "Model": item.best_model,
-        "Forecast used": f"{item.predicted_next_return:+.2%}",
-        "Forecast source": "Live estimate" if item.provisional_next_return is not None else "Daily history",
-        "Last saved price": opt(item.last_stored_price, ",.2f"),
-        "Price time": item.price_time,
-        "Live status": item.live_status,
-        "Yearly": f"{item.expected_return:+.1%}",
-        "Confidence": f"{item.confidence:.0%}",
-        "Volatility": f"{item.annual_volatility:.1%}",
-        "Max drawdown": f"{item.max_drawdown:.1%}",
-        "Model error": f"{item.rmse:.2%}",
-        "News": opt(item.news_sentiment, "+.2f"),
-        "Social": opt(item.social_sentiment, "+.2f"),
-        "Earnings yield": opt(item.earnings_yield, ".2%"),
-        "Dividend yield": opt(item.dividend_yield, ".2%"),
-    } for item in analyses])
-
-
-def _rating_class(rating: str) -> str:
-    return {"Buy": "up", "Overweight": "up", "Hold": "flat", "Underweight": "amber", "Sell": "down"}.get(rating, "flat")
-
-
-def _tab_debate(out) -> None:
-    st.write("Each asset gets a bull and a bear arguing over it. Scores add up the weight of each side's arguments, "
-             "and the Decision Agent turns the result into a five-step rating.")
-    if not out.debates:
-        st.info("No debates in this run.")
-        return
-    cols = st.columns(len(out.debates))
-    for col, debate in zip(cols, out.debates):
-        with col:
-            md(f'<div class="wg-debate">{esc(debate.symbol)}<span class="{_rating_class(debate.rating)}">{esc(debate.rating)}</span></div>')
-            st.caption(f"{debate.rounds_played} rounds, ended by {debate.ended_by.replace('_', ' ')}")
-            a, b = st.columns(2)
-            a.metric("Bull", f"{debate.bull_score:g}")
-            b.metric("Bear", f"{debate.bear_score:g}")
-    for debate in out.debates:
-        with st.expander(f"{debate.symbol} transcript"):
-            for turn in debate.transcript:
-                st.markdown(f"**Round {turn.round}, {turn.speaker}, {turn.move}**")
-                st.markdown(plain(turn.text))
-                st.caption(f"Board after this turn: bull {turn.bull_total:g}, bear {turn.bear_total:g}")
-            if debate.board:
-                st.dataframe(pd.DataFrame([{
-                    "Side": arg.side,
-                    "Claim": arg.claim,
-                    "Weight": arg.weight,
-                    "Answered by": arg.rebutted_by or "",
-                } for arg in debate.board]), hide_index=True, width="stretch")
-
-
-def _tab_decision(out) -> None:
-    plan = out.plan
-    st.markdown(plain(plan.message or "The Decision Agent ranks assets by utility after the debate adjustment."))
-    st.caption(f"Plan status {plan.status}, risk aversion {plan.risk_aversion:g}")
-    st.markdown("**Proposed before the Safety Guard looked at it**")
-    if plan.actions:
-        st.dataframe(_actions_frame(plan.actions), hide_index=True, width="stretch")
-    else:
-        st.write("No actions proposed.")
-    if plan.skipped:
-        st.markdown("**Left out, and why**")
-        st.dataframe(pd.DataFrame([{"Symbol": k, "Why": v} for k, v in plan.skipped.items()]),
-                     hide_index=True, width="stretch")
-
-
-def _tab_guard(out) -> None:
-    st.write("The Safety Guard checks every step. If one breaks a rule, the Decision Agent shrinks or drops it "
-             "and the guard checks again, up to five rounds. The hard rules are never relaxed.")
-    if not out.revisions:
-        st.info("No safety rounds were recorded.")
-        return
-    rows = []
-    for r in out.revisions:
-        cls = {"APPROVED": "up", "BLOCKED": "down", "HALTED": "down"}.get(r.status, "flat")
-        rule = (f'{esc(RULE_NAMES.get(r.rule, r.rule))}<span class="wg-code">{esc(r.rule)}</span>') if r.rule else "none"
-        rows.append(
-            f'<tr><td class="num">{r.round}</td><td class="{cls}">{esc(r.status.title())}</td><td>{rule}</td>'
-            f'<td>{esc(r.blocked_action or "none")}</td><td>{esc(r.revision or "none")}</td></tr>'
-        )
-    head = '<tr><th class="num">Round</th><th>Result</th><th>Rule broken</th><th>Blocked step</th><th>Revised to</th></tr>'
-    md(f'<table class="wg-table"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table>')
-
-
-def _tab_analysis(out) -> None:
-    st.write("The Analysis Agent trains a linear regression and a random forest on daily returns, keeps the better "
-             "one, and reports risk beside the forecast.")
-    rows = _analyses(out)
-    if rows:
-        st.dataframe(_analysis_frame(rows), hide_index=True, width="stretch")
-        return
-    if not out.debates:
-        st.info("This run produced no analysis. Check the notices above.")
-        return
-    st.caption("This version of the pipeline does not return the raw forecast numbers, "
-               "so this table shows what the analysis led to: each asset's rating and the debate scores.")
-    deciding = (out.fact_sheet or {}).get("debates", {})
-    st.dataframe(pd.DataFrame([{
-        "Asset": d.symbol,
-        "Rating": d.rating,
-        "Bull score": f"{d.bull_score:g}",
-        "Bear score": f"{d.bear_score:g}",
-        "Deciding arguments": deciding.get(d.symbol, {}).get("deciding", ""),
-    } for d in out.debates]), hide_index=True, width="stretch")
-
-
-def _advice_and_chat(out) -> None:
-    s = st.session_state
-    with st.container(key="plate_outside"):
-        _ptitle("Outside your current limits")
-        rec = out.recommendation
-        if rec is None:
-            st.write(plain(out.recommendation_note or "No single relaxed setting was worth suggesting."))
+        if safety != "approved":
+            st.warning(f"Safety check: {safety.title()}. No practice trades can be applied.")
+        elif out.approved_actions:
+            st.dataframe(pd.DataFrame([{
+                "Action": action.action.value.replace("_", " ").title(),
+                "Investment": action.symbol,
+                "Amount (USD)": money(action.amount),
+            } for action in out.approved_actions]), hide_index=True, width="stretch")
+            if s.get("separate_budget") and account is not None and round(account.cash, 2) < s.profile.balance:
+                st.info(f"This plan needs {money(s.profile.balance)} in available cash. "
+                        f"Your saved portfolio has {money(account.cash)} in cash. Revise the budget to apply a plan.")
+            elif st.button("Apply practice plan and track it", key="apply_plan", type="primary", width="stretch"):
+                apply_plan(account)
         else:
-            st.markdown(plain(rec.explanation))
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Extra yearly return", f"{rec.expected_return_delta:+.1%}")
-            c2.metric("Volatility change", f"{rec.volatility_delta:+.1%}")
-            c3.metric("Drawdown change", f"{rec.drawdown_delta:+.1%}")
-            st.caption(rec.relaxed_constraint)
-            st.button("Accept and run again", key="accept_rec", type="primary",
-                      on_click=_queue_update, args=(rec.profile_update,))
-
-    with st.container(key="plate_chat"):
-        _ptitle("Ask about this plan")
-        _hint("Numbers in an answer have to come from this run. A request to change your limits is confirmed before anything runs again.")
-        for message in s.chat:
-            with st.chat_message("user" if message["role"] == "user" else "assistant"):
-                st.markdown(plain(message["text"]))
-
-        pending = s.pending
-        if pending:
-            st.info(pending.get("confirm", "Run again with this change?"))
-            yes, no = st.columns(2)
-            yes.button("Yes, run again", key="pend_yes", on_click=_queue_update,
-                       args=(pending["profile_update"],), width="stretch")
-            no.button("No, keep this plan", key="pend_no", on_click=_decline_pending, width="stretch")
-
-        question = st.chat_input("Why so much in savings? Exclude gold? Accept the recommendation?")
-        if question:
-            llm = decision_llm() if s.d_llm else None
-            answer, intent = answer_question(question, out.fact_sheet, s.chat, llm)
-            s.chat = s.chat + [{"role": "user", "text": question}, {"role": "agent", "text": answer}]
-            s.pending = intent if intent["kind"] != "question" else None
-            st.rerun()
+            st.info("The plan was checked. It has no trades to apply.")
+        with st.expander("Why this plan?"):
+            st.text(out.explanation)
+            for warning in out.warnings:
+                st.caption(warning)
+    if st.button("Revise my goal", type="tertiary"):
+        s.page = "goal"
+        st.rerun()
 
 
-def _results(out) -> None:
-    status = out.guard_status
-    cls = {"APPROVED": "ok", "BLOCKED": "bad", "HALTED": "bad"}.get(status, "warn")
-    sub = {
-        "APPROVED": "The Safety Guard accepted the plan.",
-        "BLOCKED": "A rule could not be satisfied.",
-        "HALTED": "The stop-loss stopped all trading.",
-    }.get(status, "")
-    used_llm = out.explanation.strip() != template_explanation(out.fact_sheet).strip()
-
-    top = st.columns([1.1, 2])
-    with top[0]:
-        md(f'<div class="wg-tag {cls}">{esc(status.title())}<small>{esc(sub)}</small></div>')
-    with top[1]:
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Approved steps", len(out.approved_actions))
-        m2.metric("Cash left", money(out.plan.cash_left))
-        m3.metric("Safety rounds", len(out.revisions))
-
-    for note in out.warnings:
-        st.warning(note)
-
-    with st.container(key="plate_memo"):
-        _ptitle("The plan in words")
-        st.caption("Written by the language model." if used_llm
-                   else "Template text. No language model was used, or its reply was rejected.")
-        st.markdown(plain(out.explanation.replace("\n", "\n\n")))
-        st.caption(DISCLAIMER)
-
-    left, right = st.columns([1.5, 1])
-    with left:
-        with st.container(key="plate_actions"):
-            _ptitle("Approved steps")
-            if out.approved_actions:
-                st.dataframe(_actions_frame(out.approved_actions), hide_index=True, width="stretch")
-            else:
-                st.info("No trades were approved.")
-    with right:
-        with st.container(key="plate_alloc"):
-            _ptitle("Where the money ends up")
-            targets = out.plan.target_values
-            if targets:
-                st.bar_chart(pd.DataFrame({"USD": pd.Series(targets)}), horizontal=True, color=CHART_COLORS[0])
-                st.caption(plain(f"Cash left after the plan: {money(out.plan.cash_left)}"))
-            else:
-                st.caption("No target split for this run.")
-
-    t1, t2, t3, t4 = st.tabs(["Debates", "Decision", "Safety rounds", "Analysis"])
-    with t1:
-        _tab_debate(out)
-    with t2:
-        _tab_decision(out)
-    with t3:
-        _tab_guard(out)
-    with t4:
-        _tab_analysis(out)
-
-    _advice_and_chat(out)
-
-
-def _page_desk() -> None:
-    s = st.session_state
-    _page_head(
-        "Run the agents",
-        "Describe your investing goal to get a plan and see how it fits your limits.",
-    )
-    problems = _problems()
-
-    left, right = st.columns([1.25, 1])
-    with left:
-        with st.container(key="plate_ask"):
-            _ptitle("Your investing goal")
-            st.text_area("Your instruction", key="d_goal", height=120, label_visibility="collapsed",
-                         placeholder="For example: I want growth but can't lose more than 10%")
-            _hint("Try an example")
-            ex = st.columns(len(EXAMPLES))
-            for col, (label, text) in zip(ex, EXAMPLES):
-                col.button(label, key=f"ex_{label}", on_click=_set_goal, args=(text,), width="stretch")
-            t1, t2 = st.columns(2)
-            t1.toggle("Use the language model", key="d_llm",
-                      help="Reads your sentence, words the debate and the plan, and answers questions. Needs a key in .env. Without one the agents use plain rules and template text.")
-            t2.toggle("Use cached prices only", key="d_offline",
-                      help="Skips the price download and uses the history already saved in the database.")
-            b1, b2 = st.columns(2)
-            b1.button("Preview limits", key="preview", on_click=_on_preview, width="stretch",
-                      help="Turns the sentence into limits on My portfolio without running anything.")
-            b2.button("Run the agents", key="run", type="primary", on_click=_on_run, width="stretch",
-                      disabled=bool(problems))
-    with right:
-        with st.container(key="plate_inforce"):
-            _ptitle("Limits this run will use")
-            md(_limits_html())
-            for problem in problems:
-                st.warning(problem)
-            st.caption("Change these on the My portfolio page.")
-
-    notice = s.notice
-    if notice:
-        kind, text = notice
-        {"ok": st.success, "warn": st.warning, "error": st.error}.get(kind, st.info)(text)
-        s.notice = None
-
-    if s.queued:
-        s.queued = False
-        if not problems:
-            _execute()
-
-    if s.run_error:
-        st.error(f"The run failed. {s.run_error}")
-
-    md(_chain_html(s.out))
-    if s.out is None:
-        st.info("No run yet. Press Run the agents to see the plan, the debates and the safety check.")
-        return
-    _results(s.out)
-
-
-# ------------------------------------------------------------------ tests
-
-def _summarize_tests(log: str) -> str | None:
-    if not llm_client.available():
-        return None
-    system = (
-        "You explain pytest output for a student investment project. "
-        "Use only what the log shows. Name failing tests if any, and say what still passed. "
-        "Under 160 words. Do not invent results."
-    )
+@st.fragment(run_every="30s")
+def monitoring_values() -> None:
     try:
-        return llm_client.chat_with_fallback("decision", system, "Summarize this pytest run:\n\n" + log[-7000:])
-    except llm_client.LLMUnavailable:
-        return None
-
-
-def _run_tests(choice: str) -> None:
-    s = st.session_state
-    try:
-        import pytest  # noqa: F401
-    except ImportError:
-        s.bench = {"suite": choice, "code": 1, "summary": None,
-                   "log": "pytest is not installed for this Python.\nInstall it with: python -m pip install pytest"}
+        account = paper.read_account()
+        if account is None:
+            st.info("Apply an approved practice plan to start tracking your portfolio.")
+            return
+        quotes, portfolio, history, peak = portfolio_snapshot(account)
+    except DATA_ERRORS as error:
+        st.error(f"Could not refresh the portfolio. {error}")
         return
-    target = ROOT / TEST_SUITES[choice]
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-    try:
-        with st.spinner(f"Running pytest on {TEST_SUITES[choice]}"):
-            done = subprocess.run(
-                [sys.executable, "-m", "pytest", str(target), "-q", "--tb=line"],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=300,
-            )
-        log = (done.stdout or "") + (done.stderr or "")
-        code = done.returncode
-    except subprocess.TimeoutExpired:
-        log, code = "The tests ran for more than 5 minutes and were stopped.", 1
-    summary = _summarize_tests(log) if s.bench_explain else None
-    s.bench = {"suite": choice, "code": code, "summary": summary, "log": log}
+    total = portfolio.total_value()
+    delta = total - account.initial_cash
+    tone = "wg-gain" if delta >= 0 else "wg-loss"
+    markup(f'<div class="wg-balance"><span>Practice portfolio value</span>'
+           f'<strong>{esc(money(total))}</strong><b class="{tone}">{esc(signed(delta))} '
+           f'({delta / account.initial_cash:+.2%}) since start</b></div>')
+    open_gain = sum(portfolio.holdings[symbol] - holding.basis
+                    for symbol, holding in account.holdings.items())
+    a, b = st.columns(2)
+    a.metric("Open gain or loss", signed(open_gain))
+    b.metric("Gain or loss from sales", signed(account.realized))
+
+    profile = st.session_state.get("last_profile")
+    if profile and stop_loss_triggered(portfolio, profile, peak):
+        st.warning(f"Trading halted at the {profile.stop_loss:.1%} stop-loss limit. "
+                   f"Current decline from peak: {(peak - total) / peak:.1%}.")
+
+    if account.holdings:
+        now = pd.Timestamp.now(tz="UTC")
+        rows = []
+        for symbol, holding in sorted(account.holdings.items()):
+            quote = account.mark(symbol, quotes)
+            rows.append({
+                "Investment": symbol, "Shares": f"{holding.shares:.6f}",
+                "Latest price": money(quote.price),
+                "Gain or loss": signed(portfolio.holdings[symbol] - holding.basis),
+                "Price status": quote.label(now), "Price time (UTC)": quote.at.strftime("%Y-%m-%d %H:%M"),
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    else:
+        st.caption(f"Cash {money(portfolio.cash)} | Savings {money(portfolio.savings)}")
+
+    if len(history) > 1:
+        with st.expander("Portfolio history"):
+            history["recorded_at"] = pd.to_datetime(history["recorded_at"], utc=True)
+            st.line_chart(history, x="recorded_at", y="value", color="#176044", height=220)
+    st.caption("Checks saved prices every 30 seconds while open. Returns exclude dividends, fees, and savings interest.")
 
 
-def _page_tests() -> None:
+def monitor_page() -> None:
     s = st.session_state
-    _page_head(
-        "Tests",
-        "Run the project's automated tests from here. They need no network. With a language-model key set, "
-        "the result can also be explained in plain words.",
-    )
-    with st.container(key="plate_bench"):
-        _ptitle("Choose what to test")
-        c1, c2 = st.columns([2, 1])
-        c1.selectbox("Suite", list(TEST_SUITES), key="bench_suite", label_visibility="collapsed")
-        run = c2.button("Run tests", key="bench_run", type="primary", width="stretch")
-        st.caption(TEST_NOTES.get(s.bench_suite, ""))
-        st.toggle("Explain the result with the language model", key="bench_explain")
+    heading("Monitoring your practice plan")
+    monitoring_values()
+    if s.get("events", {}).get("monitor") == "monitoring":
+        with st.expander("Completed plan checklist"):
+            markup(checklist(s.events))
+    if st.button("Plan again", type="tertiary"):
+        s.page = "goal"
+        st.rerun()
 
-    if run:
-        _run_tests(s.bench_suite)
-
-    bench = s.bench
-    if bench is None:
-        st.info("No tests have been run in this session.")
-        return
-
-    passed = bench["code"] == 0
-    lines = [line for line in bench["log"].strip().splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
-    md(f'<div class="wg-tag {"ok" if passed else "bad"}">{"Passed" if passed else "Failed"}'
-       f'<small>{esc(bench["suite"])}: {esc(last)}</small></div>')
-    if bench["summary"]:
-        _ptitle("What the run means")
-        st.markdown(plain(bench["summary"]))
-    elif s.bench_explain and not llm_client.available():
-        st.caption("No GROQ_API_KEY or GEMINI_API_KEY is set, so the log is shown as pytest wrote it.")
-    st.code(bench["log"] or "(no output)", language="text")
-
-
-# ------------------------------------------------------------------ app
 
 def main() -> None:
-    st.set_page_config(page_title="WealthGuard", page_icon=":material/shield:", layout="wide")
-    load_env()
-    md(f"<style>{CSS}</style>")
-    _init_state()
-    _masthead()
-    _tripwire()
+    st.set_page_config(page_title="WealthGuard", page_icon=":material/shield:", layout="centered")
+    markup(STYLE)
+    s = st.session_state
+    s.setdefault("page", "goal")
+    try:
+        account = paper.read_account()
+    except DATA_ERRORS as error:
+        st.error(f"Saved portfolio could not be opened. {error}")
+        return
+    brand, link = st.columns([3, 1.4], vertical_alignment="center")
+    with brand:
+        markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
+               '<span class="wg-mode">Simulation</span></div>')
+    if account is not None and s.page == "goal" and link.button("View portfolio", type="tertiary"):
+        s.page = "monitor"
+        st.rerun()
 
-    desk, portfolio, market, tests = st.tabs(["Run the agents", "My portfolio", "Market data", "Tests"])
-    with desk:
-        _page_desk()
-    with portfolio:
-        _page_portfolio()
-    with market:
-        _page_market()
-    with tests:
-        _page_tests()
-
-    md(f'<div class="wg-foottxt">{esc(DISCLAIMER)}</div>')
+    if s.page == "goal":
+        goal_page()
+    elif s.page == "review":
+        review_page()
+    elif s.page == "run":
+        run_page(account)
+    elif s.page == "result":
+        result_page(account)
+    else:
+        monitor_page()
 
 
 main()

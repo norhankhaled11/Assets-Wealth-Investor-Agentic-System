@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -146,8 +147,13 @@ def run_pipeline(
     debate_settings: dict | None = None,
     chat_fn=None,
     log: bool = True,
+    on_progress: Callable[[str, str], None] | None = None,
 ) -> DecisionOutput:
     """Run the full workflow once and return the checked plan with its explanation."""
+
+    def report(stage: str, status: str) -> None:
+        if on_progress is not None:
+            on_progress(stage, status)
 
     load_env()
     warnings = stale_agents(db_path) if log else []
@@ -180,6 +186,7 @@ def run_pipeline(
 
     # 2. Analysis Agent + adapter
     history = prices if prices is not None else load_prices(db_path, offline, warnings)
+    report("data", "completed" if history is not None and not history.empty else "unavailable")
     try:
         analysis = (
             run_analysis(history, db_path=db_path)
@@ -198,15 +205,20 @@ def run_pipeline(
             analysis["predicted_next_return"]
         )
     results = to_results(analysis, savings_rate, db_path) if analysis is not None else []
+    report("analysis", "completed" if results else "unavailable")
+    report("risk", "completed" if results else "unavailable")
 
     # 3. Bull/Bear debate per asset, judged by the Decision Agent
     debates = run_debates(results, debate_settings, wording)
+    report("debate", "completed" if debates else "skipped")
     ratings = {d.symbol: d.rating for d in debates}
 
     # 4. Debate-aware Decision Agent, then the Safety Guard negotiation
     plan = make_debate_aware_decisions(analysis, ratings, profile, portfolio,
                                        asset_types=asset_types, savings_rate=savings_rate)
+    report("decision", "completed" if plan.status == "PROPOSED" else "no_action")
     outcome = negotiate(plan, profile, portfolio, asset_types, peak)
+    report("guard", "halted" if outcome.report.trading_halted else outcome.status.lower())
 
     # 5. One outside-constraint recommendation (never applied automatically)
     rec, rec_note = None, ""
