@@ -83,15 +83,15 @@ CATEGORY_SHORT = {
 CATEGORIES = list(CATEGORY_LABEL)
 DEFAULT_ALLOWED = ["stocks", "property_funds", "savings"]
 
-CHART_COLORS = ["#2c6e9b", "#b8860b", "#2e8b68", "#7a5c8a", "#44545f"]
+CHART_COLORS = ["#573dcc", "#087f86", "#b45a19", "#ab3e75", "#35527b"]
 COMPOSITION_COLORS = {
-    "Cash": "#9aa7ae",
-    "Savings": "#2c6e9b",
-    "SPY": "#44545f",
-    "QQQ": "#b8860b",
-    "VNQ": "#2e8b68",
-    "GLD": "#c4b07a",
-    "AAPL": "#7a5c8a",
+    "Cash": "#8b96ac",
+    "Savings": "#087f86",
+    "SPY": "#35527b",
+    "QQQ": "#573dcc",
+    "VNQ": "#137653",
+    "GLD": "#b45a19",
+    "AAPL": "#ab3e75",
 }
 
 PRESETS = {
@@ -158,90 +158,95 @@ TEST_NOTES = {
 # ------------------------------------------------------------------ style
 
 CSS = """
-@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap');
-:root{--concrete:#e3e7e8;--plate:#f7f9f9;--ink:#1c2831;--steel:#44545f;--muted:#66767f;--line:#c3cbce;--signal:#f2b705;--stop:#c23b2a;--go:#2e8b68;--blue:#2c6e9b;--cond:'Barlow Condensed','Arial Narrow',sans-serif;--body:'Barlow','Segoe UI',system-ui,sans-serif}
-.stApp{background:var(--concrete);color:var(--ink);font-family:var(--body)}
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+:root{
+  --canvas:#f5f6fa;--plate:#fff;--ink:#161c30;--steel:#46516d;--muted:#58637d;
+  --line:#e1e5ef;--signal:#573dcc;--warning:#9a6200;--stop:#b62846;--go:#137653;
+  --tint:#f0edff;--radius:18px;--shadow:0 8px 24px rgba(30,40,72,.06);
+  --body:'DM Sans','Segoe UI',system-ui,sans-serif
+}
+.stApp{background:var(--canvas);color:var(--ink);font-family:var(--body)}
 .stButton>button,textarea,input{font-family:var(--body)}
-.block-container{max-width:1200px;padding-top:1.2rem;padding-bottom:3rem}
+.block-container{max-width:1280px;padding-top:2.6rem;padding-bottom:3rem}
 header[data-testid="stHeader"]{background:transparent}
 #MainMenu,footer{visibility:hidden}
 
 .wg-mast{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
 .wg-brand{display:flex;align-items:center;gap:.8rem}
-.wg-mark{width:16px;height:36px;background:repeating-linear-gradient(-45deg,var(--signal) 0 5px,var(--ink) 5px 10px)}
-.wg-name{font:700 2.1rem/1 var(--cond);letter-spacing:.01em}
-.wg-sub{color:var(--muted);font-size:.92rem;margin-top:.2rem}
+.wg-mark{width:40px;height:40px;flex:none;border-radius:13px;background:linear-gradient(150deg,#806aff,#4930b6);box-shadow:0 5px 14px #573dcc40;display:grid;place-items:center}
+.wg-mark::before{content:"W";color:#fff;font:700 1.2rem var(--body)}
+.wg-name{font:700 1.7rem/1.1 var(--body);letter-spacing:-.045em}
+.wg-sub{color:var(--muted);font-size:.88rem;margin-top:.2rem}
 .wg-last{color:var(--steel)}
-.wg-last b{font:700 1.25rem var(--cond);margin-left:.3rem}
+.wg-last b{font:700 1.25rem var(--body);margin-left:.3rem}
 
-.wg-wire{background:var(--plate);border-top:5px solid var(--ink);padding:.9rem 1.2rem 1rem;margin:.9rem 0 1.4rem}
-.wg-wire-title{font:600 1.3rem var(--cond)}
-.wg-wire-text{color:var(--steel);font-size:.95rem;margin-top:.1rem}
-.wg-track{position:relative;height:16px;background:#d5dbdd;margin:1.1rem 0 .5rem}
-.wg-used{position:absolute;left:0;top:0;bottom:0;background:var(--go);transition:width .4s ease}
+.wg-wire{color:#fff;background:radial-gradient(ellipse at 100% 0%,#3c327a 0%,transparent 58%),#191c36;border-radius:var(--radius);padding:1.25rem 1.55rem;margin:1rem 0 .75rem;box-shadow:0 10px 26px #181c3629}
+.wg-wire-title{font:700 1.04rem var(--body)}
+.wg-wire-text{color:#d7d9ed;font-size:.88rem;margin-top:.25rem}
+.wg-track{position:relative;height:7px;background:#ffffff30;border-radius:9px;margin:1.05rem 0 .7rem}
+.wg-used{position:absolute;left:0;top:0;bottom:0;border-radius:9px;background:#62dfb1;transition:width .3s ease}
 .wg-used.warn{background:#c99700}
 .wg-used.bad{background:var(--stop)}
-.wg-halt{position:absolute;right:0;top:0;bottom:0;width:9%;background:repeating-linear-gradient(-45deg,var(--signal) 0 6px,var(--ink) 6px 12px)}
-.wg-pin{position:absolute;top:-7px;width:4px;height:30px;background:var(--ink);transition:left .4s ease}
-.wg-foot{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;color:var(--steel);font-size:.92rem}
-.wg-foot b{color:var(--ink);font-weight:600}
+.wg-halt{position:absolute;right:0;top:0;bottom:0;width:9%;background:#f69bb1;border-radius:0 9px 9px 0}
+.wg-pin{position:absolute;top:-3px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px #a392ff85;transition:left .3s ease}
+.wg-foot{display:flex;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap;color:#d7d9ed;font-size:.8rem}
+.wg-foot b{color:#fff;font-weight:700}
 
 .wg-page{margin:.3rem 0 1.1rem}
-.wg-h{font:600 2.3rem/1.05 var(--cond)}
+.wg-h{font:700 clamp(1.7rem,4vw,2.35rem)/1.1 var(--body);letter-spacing:-.05em}
 .wg-lede{color:var(--steel);max-width:66ch;margin-top:.4rem;line-height:1.45}
-.wg-ptitle{font:600 1.45rem/1.1 var(--cond);margin:0 0 .5rem}
+.wg-ptitle{font:700 1.16rem/1.25 var(--body);letter-spacing:-.025em;margin:0 0 .5rem}
 .wg-hint{color:var(--muted);font-size:.92rem;margin:.2rem 0 .6rem;line-height:1.4}
 
-div[class*="st-key-plate_"]{background:var(--plate);border-top:5px solid var(--ink);padding:1.1rem 1.3rem 1.3rem}
-div[class*="st-key-plate_ask"]{border-top-color:var(--signal)}
-div[class*="st-key-plate_market"]{border-top-color:var(--blue)}
+div[class*="st-key-plate_"]{background:var(--plate);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:1.25rem 1.4rem}
+div.st-key-plate_ask{border-color:#d5ccfa}
 
-.wg-tag{--c:#9aa7ae;position:relative;display:inline-block;min-width:190px;background:var(--plate);border-top:8px solid var(--c);padding:.9rem 1.3rem .8rem 2.9rem;font:700 1.9rem/1 var(--cond)}
-.wg-tag::before{content:"";position:absolute;left:1rem;top:1.1rem;width:.8rem;height:.8rem;border-radius:50%;background:var(--concrete);border:2px solid var(--c)}
+.wg-tag{--c:#7c89a3;position:relative;display:inline-block;min-width:160px;background:var(--plate);border:1px solid var(--line);border-radius:14px;padding:.8rem 1.15rem .75rem 2.5rem;font:700 1.3rem/1 var(--body)}
+.wg-tag::before{content:"";position:absolute;left:1rem;top:1.1rem;width:.8rem;height:.8rem;border-radius:50%;background:var(--canvas);border:2px solid var(--c)}
 .wg-tag small{display:block;font:500 .92rem var(--body);color:var(--muted);margin-top:.35rem}
 .wg-tag.ok{--c:var(--go)}
 .wg-tag.bad{--c:var(--stop)}
-.wg-tag.warn{--c:var(--signal)}
+.wg-tag.warn{--c:var(--warning)}
 
 .wg-table{width:100%;border-collapse:collapse;background:var(--plate)}
-.wg-table th{font:600 1.05rem var(--cond);color:var(--steel);text-align:left;padding:.6rem .8rem .45rem;border-bottom:2px solid var(--ink)}
+.wg-table th{font:700 .82rem var(--body);color:var(--steel);text-align:left;padding:.75rem .85rem;border-bottom:1px solid var(--line);background:var(--canvas)}
 .wg-table td{padding:.6rem .8rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:baseline}
 .wg-table .num{text-align:right}
-.wg-board{border-top:5px solid var(--ink)}
+.wg-board{border:1px solid var(--line)}
 .wg-board td{padding:.8rem .9rem}
-.wg-board .sym{font:700 1.4rem var(--cond)}
+.wg-board .sym{font:700 .95rem var(--body)}
 .wg-board .nm{color:var(--muted);margin-left:.5rem}
-.wg-board .px{font:600 1.8rem var(--cond)}
+.wg-board .px{font:700 1.18rem var(--body)}
 .wg-board .src{display:block;color:var(--muted);font-size:.8rem;text-align:right}
 .wg-code{color:var(--muted);font-size:.85rem;margin-left:.4rem}
 .up{color:var(--go)}
 .down{color:var(--stop)}
 .flat{color:var(--muted)}
-.amber{color:#a87b00}
+.amber{color:var(--warning)}
 
 .wg-feeds{list-style:none;margin:0;padding:0}
 .wg-feeds li{display:flex;gap:.7rem;align-items:flex-start;padding:.6rem 0;border-bottom:1px solid var(--line)}
 .wg-dot{flex:none;width:.7rem;height:.7rem;margin-top:.45rem;border-radius:50%;background:#9aa7ae}
 .wg-dot.ok{background:var(--go)}
-.wg-dot.warn{background:var(--signal)}
+.wg-dot.warn{background:var(--warning)}
 .wg-dot.bad{background:var(--stop)}
-.wg-feeds b{font:600 1.15rem var(--cond)}
+.wg-feeds b{font:600 1.15rem var(--body)}
 .wg-feeds span{color:var(--steel);font-size:.95rem}
 
-.wg-chain{display:grid;grid-template-columns:repeat(6,1fr);margin:.6rem 0 1.4rem}
-.wg-step{border-top:5px solid var(--line);padding:.55rem .8rem .2rem 0}
+.wg-chain{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.6rem;margin:.6rem 0 1rem}
+.wg-step{border:1px solid var(--line);border-top:3px solid var(--line);background:var(--plate);border-radius:12px;padding:.65rem .8rem}
 .wg-step.done{border-top-color:var(--go)}
-.wg-step.warn{border-top-color:var(--signal)}
+.wg-step.warn{border-top-color:var(--warning)}
 .wg-step.fail{border-top-color:var(--stop)}
-.wg-step b{display:block;font:600 1.15rem var(--cond)}
-.wg-step span{color:var(--steel);font-size:.92rem}
+.wg-step b{display:block;font:700 .9rem var(--body)}
+.wg-step span{color:var(--steel);font-size:.8rem}
 
 .wg-limits{display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .7rem}
-.wg-limit{background:#ecf0f1;border-left:4px solid var(--signal);padding:.35rem .75rem;font-size:.95rem}
-.wg-limit b{font:600 1.1rem var(--cond);margin-right:.4rem}
+.wg-limit{background:var(--tint);border-radius:8px;padding:.35rem .65rem;font-size:.86rem}
+.wg-limit b{font:700 .86rem var(--body);margin-right:.35rem}
 .wg-plain{color:var(--steel);font-size:.95rem;margin:.2rem 0}
 
-.wg-bar{display:flex;height:22px;background:#d5dbdd;margin:.3rem 0 .6rem}
+.wg-bar{display:flex;height:14px;background:var(--line);margin:.3rem 0 .6rem;border-radius:8px;overflow:hidden}
 .wg-seg{height:100%}
 .wg-legend{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;color:var(--steel);font-size:.92rem;margin-bottom:1rem}
 .wg-legend i{display:inline-block;width:.7rem;height:.7rem;margin-right:.4rem}
@@ -251,37 +256,46 @@ div[class*="st-key-plate_market"]{border-top-color:var(--blue)}
 
 .wg-news{list-style:none;margin:0;padding:0}
 .wg-news li{display:grid;grid-template-columns:4rem 3.4rem 1fr auto;gap:.8rem;padding:.65rem 0;border-bottom:1px solid var(--line);align-items:baseline}
-.wg-news .sym{font:700 1.15rem var(--cond)}
+.wg-news .sym{font:700 1.15rem var(--body)}
 .wg-news .mood{font-variant-numeric:tabular-nums;font-weight:600}
 .wg-news a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
 .wg-news a:hover{border-bottom-color:var(--ink)}
 .wg-news .when{color:var(--muted);font-size:.85rem}
-.wg-debate{font:700 1.5rem var(--cond)}
+.wg-debate{font:700 1.5rem var(--body)}
 .wg-debate span{margin-left:.5rem}
 .wg-foottxt{color:var(--muted);font-size:.88rem;margin-top:2.2rem;border-top:1px solid var(--line);padding-top:.8rem}
 
-.stTabs [data-baseweb="tab-list"]{gap:1.8rem;border-bottom:1px solid var(--line)}
-.stTabs [data-baseweb="tab"]{padding:.5rem 0 .6rem;background:transparent;height:auto}
-.stTabs [data-baseweb="tab"] p{font:600 1.4rem var(--cond);color:var(--steel)}
-.stTabs [aria-selected="true"] p{color:var(--ink)}
-.stTabs [data-baseweb="tab-highlight"]{background:var(--signal);height:5px}
+.stTabs [data-baseweb="tab-list"]{gap:.35rem;padding:.25rem;border:1px solid var(--line);border-radius:12px;background:var(--plate)}
+.stTabs [data-baseweb="tab"]{padding:.55rem .8rem;background:transparent;height:auto;border-radius:8px}
+.stTabs [data-baseweb="tab"] p{font:600 .91rem var(--body);color:var(--steel)}
+.stTabs [aria-selected="true"] p{color:var(--signal)}
+.stTabs [data-baseweb="tab-highlight"]{display:none}
 .stTabs [data-baseweb="tab-border"]{display:none}
-.stTabs .stTabs [data-baseweb="tab"] p{font-size:1.15rem}
+.stTabs [aria-selected="true"]{background:var(--tint)}
+.stTabs [data-baseweb="tab"]:hover{background:var(--canvas)}
+.stTabs [data-baseweb="tab"]:focus-visible,.stButton>button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
 
-.stButton>button{border-radius:3px;border:2px solid var(--ink);background:transparent;color:var(--ink);padding:.35rem 1rem}
-.stButton>button p{font:600 1.1rem var(--cond)}
-.stButton>button:hover{background:var(--ink);color:var(--signal);border-color:var(--ink)}
-.stButton>button[data-testid="stBaseButton-primary"]{background:var(--signal);color:var(--ink)}
-.stButton>button[data-testid="stBaseButton-primary"]:hover{background:var(--ink);color:var(--signal)}
+.stButton>button{border-radius:9px;border:1px solid var(--line);background:var(--plate);color:var(--ink);padding:.45rem .85rem;min-height:42px}
+.stButton>button p{font:700 .88rem var(--body)}
+.stButton>button:hover{background:var(--tint);color:var(--signal);border-color:#bfb3f3}
+.stButton>button[data-testid="stBaseButton-primary"]{background:var(--signal);color:#fff;border-color:var(--signal)}
+.stButton>button[data-testid="stBaseButton-primary"]:hover{background:#4730b5;color:#fff;border-color:#4730b5}
 .stButton>button:disabled{opacity:.45}
 [data-testid="stMetricLabel"] p{color:var(--steel);font-size:.95rem}
-[data-testid="stMetricValue"]{font:600 2rem var(--cond);font-variant-numeric:tabular-nums}
-[data-testid="stAlert"]{border-radius:0}
-[data-testid="stExpander"] details{border-radius:0;border:1px solid var(--line);background:var(--plate)}
+[data-testid="stMetricValue"]{font:600 2rem var(--body);font-variant-numeric:tabular-nums}
+[data-testid="stAlert"]{border-radius:12px}
+[data-testid="stExpander"] details{border-radius:12px;border:1px solid var(--line);background:var(--plate)}
 
 @media (max-width:900px){.wg-chain{grid-template-columns:repeat(2,1fr)}.wg-news li{grid-template-columns:3.5rem 3rem 1fr}.wg-news .when{display:none}}
+@media (max-width:520px){
+  .block-container{padding-top:1.4rem}
+  .wg-wire,div[class*="st-key-plate_"]{padding:1rem}
+  .wg-foot{font-size:.75rem}
+  .stTabs [data-baseweb="tab"]{padding:.5rem .6rem}
+  .wg-table{display:block;overflow-x:auto}
+  .wg-board .nm{display:block;margin-left:0}
+}
 @media (prefers-reduced-motion:reduce){.wg-used,.wg-pin{transition:none}}
-.stTabs [data-baseweb="tab-highlight"]{background:var(--ink);height:4px}
 [data-testid="stWidgetLabel"] p,label{color:var(--ink)}
 [data-baseweb="input"],[data-baseweb="select"]>div,[data-baseweb="textarea"]{background:#fff;border-color:var(--line)}
 textarea,input{color:var(--ink)}
@@ -527,9 +541,9 @@ def _masthead() -> None:
         cls = {"APPROVED": "up", "BLOCKED": "down", "HALTED": "down"}.get(out.guard_status, "amber")
         last = f'<div class="wg-last">Last run<b class="{cls}">{esc(out.guard_status.title())}</b></div>'
     md(
-        '<div class="wg-mast"><div class="wg-brand"><div class="wg-mark"></div><div>'
+        '<div class="wg-mast"><div class="wg-brand"><div class="wg-mark" aria-hidden="true"></div><div>'
         '<div class="wg-name">WealthGuard</div>'
-        '<div class="wg-sub">Agents that propose, argue and check, so a plan only reaches you if it keeps your limits.</div>'
+        '<div class="wg-sub">Investment analysis and portfolio planning</div>'
         f'</div></div>{last}</div>'
     )
 
@@ -834,7 +848,7 @@ def _page_market() -> None:
             st.info(f"No one-minute bars for {s.wire_symbol} yet. They appear while the US market is open and the technical agent is running.")
         else:
             bars["time"] = pd.to_datetime(bars["window_end"], utc=True, errors="coerce")
-            st.line_chart(bars.dropna(subset=["time"]).set_index("time")["close"].rename(s.wire_symbol), color="#2c6e9b", height=220)
+            st.line_chart(bars.dropna(subset=["time"]).set_index("time")["close"].rename(s.wire_symbol), color=CHART_COLORS[0], height=220)
 
     _ptitle("Latest headlines")
     if snap["heads"].empty:
@@ -1221,7 +1235,7 @@ def _results(out) -> None:
             _ptitle("Where the money ends up")
             targets = out.plan.target_values
             if targets:
-                st.bar_chart(pd.DataFrame({"USD": pd.Series(targets)}), horizontal=True, color="#2c6e9b")
+                st.bar_chart(pd.DataFrame({"USD": pd.Series(targets)}), horizontal=True, color=CHART_COLORS[0])
                 st.caption(plain(f"Cash left after the plan: {money(out.plan.cash_left)}"))
             else:
                 st.caption("No target split for this run.")
@@ -1243,18 +1257,17 @@ def _page_desk() -> None:
     s = st.session_state
     _page_head(
         "Run the agents",
-        "Say what you want in your own words, then run the whole chain once: data, analysis, the bull and bear "
-        "debate, the decision and the safety check. Nothing is bought or sold.",
+        "Describe your investing goal to get a plan and see how it fits your limits.",
     )
     problems = _problems()
 
     left, right = st.columns([1.25, 1])
     with left:
         with st.container(key="plate_ask"):
-            _ptitle("What do you want?")
+            _ptitle("Your investing goal")
             st.text_area("Your instruction", key="d_goal", height=120, label_visibility="collapsed",
                          placeholder="For example: I want growth but can't lose more than 10%")
-            _hint("Or start from an example.")
+            _hint("Try an example")
             ex = st.columns(len(EXAMPLES))
             for col, (label, text) in zip(ex, EXAMPLES):
                 col.button(label, key=f"ex_{label}", on_click=_set_goal, args=(text,), width="stretch")
@@ -1263,9 +1276,8 @@ def _page_desk() -> None:
                       help="Reads your sentence, words the debate and the plan, and answers questions. Needs a key in .env. Without one the agents use plain rules and template text.")
             t2.toggle("Use cached prices only", key="d_offline",
                       help="Skips the price download and uses the history already saved in the database.")
-            _hint("If you change the sentence, Run reads it first and updates your limits.")
             b1, b2 = st.columns(2)
-            b1.button("Preview limits from my sentence", key="preview", on_click=_on_preview, width="stretch",
+            b1.button("Preview limits", key="preview", on_click=_on_preview, width="stretch",
                       help="Turns the sentence into limits on My portfolio without running anything.")
             b2.button("Run the agents", key="run", type="primary", on_click=_on_run, width="stretch",
                       disabled=bool(problems))
