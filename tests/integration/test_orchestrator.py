@@ -10,7 +10,9 @@ import pytest
 
 from test_analysis_to_decision import synthetic_prices
 
-from wealth_investor.agents.decision_agent import ActionType, PortfolioState, RiskLevel
+from wealth_investor.agents.decision_agent import (
+    ActionType, DecisionPlan, PortfolioState, ProposedAction, RiskLevel,
+)
 from wealth_investor import orchestrator
 from wealth_investor.orchestrator import apply_update, profile_for, run_pipeline
 
@@ -45,6 +47,28 @@ def test_goal_text_is_understood(tmp_path):
     out = run("I want growth but can't lose more than 10%", db_path=tmp_path / "r.sqlite3")
     assert out.profile.risk_level == RiskLevel.MODERATE
     assert out.profile.stop_loss == 0.10
+
+
+def test_workflow_routes_blocked_plan_back_to_safety_guard(tmp_path, monkeypatch):
+    plan = DecisionPlan(
+        status="PROPOSED",
+        risk_level=RiskLevel.MODERATE,
+        risk_aversion=1,
+        actions=[ProposedAction(
+            action=ActionType.BUY, symbol="SPY", amount=30_000, reason="Test proposal",
+        )],
+    )
+    monkeypatch.setattr(orchestrator, "make_debate_aware_decisions", lambda *a, **kw: plan)
+
+    out = run_pipeline(
+        use_llm=False, prices=pd.DataFrame(), asset_types=TYPES,
+        savings_rate=0.0176, db_path=tmp_path / "run.sqlite3", log=False,
+    )
+
+    assert out.guard_status == "APPROVED"
+    assert [entry.status for entry in out.revisions] == ["BLOCKED", "APPROVED"]
+    assert out.revisions[0].rule == "TRANSACTION_LIMIT"
+    assert [action.amount for action in out.approved_actions] == [20_000]
 
 
 def test_analysis_reads_latest_live_bar_from_pipeline_database(tmp_path, monkeypatch):
@@ -101,19 +125,6 @@ def test_halted_portfolio_proposes_nothing(tmp_path):
               db_path=tmp_path / "r.sqlite3")
     assert out.approved_actions == []
     assert out.recommendation is None
-    report = out.asset_recommendations
-    assert report is None or report.recommendations == []
-
-
-def test_recommendation_agent_runs_after_the_decision_agent(tmp_path):
-    out = run(db_path=tmp_path / "r.sqlite3")
-
-    report = out.asset_recommendations
-    assert report is not None and report.note
-    assert "asset_recommendations" in out.fact_sheet
-    for rec in report.recommendations:
-        assert rec.symbol not in report.picked
-        assert rec.passed_safety_guard and rec.requires_confirmation
 
 
 def test_llm_explanation_with_invented_numbers_falls_back(tmp_path, monkeypatch):

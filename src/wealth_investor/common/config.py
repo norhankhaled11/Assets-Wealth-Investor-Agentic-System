@@ -11,6 +11,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATABASE_PATH = REPO_ROOT / "data" / "live" / "market_data.sqlite3"
+# User data (accounts, goals, plan history, practice portfolios) lives apart from market data
+USERS_DATABASE_PATH = REPO_ROOT / "data" / "users" / "wealthguard_users.sqlite3"
 
 SYMBOLS = ["SPY", "QQQ", "VNQ", "GLD", "AAPL"]
 
@@ -40,9 +42,6 @@ MAX_REVISION_ROUNDS = 5
 # Outside-constraint recommendation
 MIN_RETURN_GAIN = 0.01  # at least 1 point a year to be worth suggesting
 SHARE_CAP_STEP = 0.10  # relax the max-share-per-asset by 10 points
-
-# Recommendation Agent (runs after the Decision Agent + Safety Guard)
-RECOMMENDATION_TOP_N = 3  # at most this many discarded assets are suggested
 
 # LLM roles: (provider, model). Model IDs change; keep them only here.
 # Checked 29 Nov 2026 against this account's Groq model list (the llama-3.x IDs
