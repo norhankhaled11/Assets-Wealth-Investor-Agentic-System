@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from wealth_investor.agents.analysis_agent import analyze_assets
+from wealth_investor.agents.analysis_agent import run_analysis
 from wealth_investor.agents.analysis_agent.result_adapter import to_results
 from wealth_investor.agents.decision_agent import (
     PortfolioState,
@@ -158,8 +159,13 @@ def run_pipeline(
     debate_settings: dict | None = None,
     chat_fn=None,
     log: bool = True,
+    on_progress: Callable[[str, str], None] | None = None,
 ) -> DecisionOutput:
     """Run the full workflow once and return the checked plan with its explanation."""
+
+    def report(stage: str, status: str) -> None:
+        if on_progress is not None:
+            on_progress(stage, status)
 
     load_env()
     warnings = stale_agents(db_path) if log else []
@@ -190,25 +196,41 @@ def run_pipeline(
     savings_rate = load_savings_rate(profile.balance) if savings_rate is None else savings_rate
     peak = max(peak_value or 0.0, portfolio.total_value())
 
-    # 2. Analysis Agent (unchanged) + adapter
+    # 2. Analysis Agent + adapter
     history = prices if prices is not None else load_prices(db_path, offline, warnings)
+    report("data", "completed" if history is not None and not history.empty else "unavailable")
     try:
-        analysis = analyze_assets(history) if history is not None and not history.empty else None
+        analysis = (
+            run_analysis(history, db_path=db_path)
+            if history is not None and not history.empty else None
+        )
     except ValueError as error:
         analysis = None
         warnings.append(f"Analysis failed: {error}")
     if analysis is None:
         warnings.append("No analysis available; the Decision Agent will propose no action.")
+    else:
+        live_returns = analysis["provisional_next_return"].where(
+            analysis["live_status"].eq("Provisional")
+        )
+        analysis["predicted_next_return"] = live_returns.combine_first(
+            analysis["predicted_next_return"]
+        )
     results = to_results(analysis, savings_rate, db_path) if analysis is not None else []
+    report("analysis", "completed" if results else "unavailable")
+    report("risk", "completed" if results else "unavailable")
 
     # 3. Bull/Bear debate per asset, judged by the Decision Agent
     debates = run_debates(results, debate_settings, wording)
+    report("debate", "completed" if debates else "skipped")
     ratings = {d.symbol: d.rating for d in debates}
 
     # 4. Debate-aware Decision Agent, then the Safety Guard negotiation
     plan = make_debate_aware_decisions(analysis, ratings, profile, portfolio,
                                        asset_types=asset_types, savings_rate=savings_rate)
+    report("decision", "completed" if plan.status == "PROPOSED" else "no_action")
     outcome = negotiate(plan, profile, portfolio, asset_types, peak)
+    report("guard", "halted" if outcome.report.trading_halted else outcome.status.lower())
 
     # 5. Recommendation Agent: better assets the user's settings left out
     asset_recs = None
@@ -229,7 +251,7 @@ def run_pipeline(
 
     output = DecisionOutput(
         plan=outcome.plan, profile=profile, guard_status=outcome.status,
-        approved_actions=outcome.approved_actions, ratings=ratings, debates=debates,
+        approved_actions=outcome.approved_actions, ratings=ratings, analyses=results, debates=debates,
         revisions=outcome.rounds, recommendation=rec, recommendation_note=rec_note,
         asset_recommendations=asset_recs, explanation=text, fact_sheet=facts, warnings=warnings,
     )
