@@ -20,6 +20,7 @@ from wealth_investor.agents.decision_agent.explanations import money
 from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
 from wealth_investor.orchestrator import run_pipeline
 from wealth_investor.portfolio import paper
+from wealth_investor import users
 
 STYLE = """
 <style>
@@ -129,14 +130,70 @@ def checklist(events: dict[str, str], *, running: bool = False) -> str:
     return '<ul class="wg-summary" aria-label="Agent checklist" aria-live="polite">' + "".join(rows) + '</ul>'
 
 
+def user_id() -> int:
+    return st.session_state.user.user_id
+
+
+def sign_in_page() -> None:
+    s = st.session_state
+    markup('<section class="wg-hero"><h1>Your practice plans,<br><em>kept for you.</em></h1>'
+           '<p>Sign in to see your goals, your practice portfolio and the plans you ran before. '
+           'Each account sees only its own data.</p></section>')
+    sign_in, create = st.tabs(["Sign in", "Create account"])
+    with sign_in, st.form("sign_in_form"):
+        name = st.text_input("Username", key="sign_in_name")
+        password = st.text_input("Password", type="password", key="sign_in_password")
+        if st.form_submit_button("Sign in", type="primary", width="stretch"):
+            try:
+                user = users.authenticate(name, password)
+            except DATA_ERRORS as error:
+                st.error(f"Accounts could not be opened. {error}")
+                return
+            if user is None:
+                st.error("Wrong username or password.")
+            else:
+                s.user = user
+                st.rerun()
+    with create, st.form("create_account_form"):
+        name = st.text_input("Username", key="new_name",
+                             help="3 to 32 letters, digits, dots, dashes or underscores.")
+        password = st.text_input("Password", type="password", key="new_password",
+                                 help=f"At least {users.accounts.MIN_PASSWORD_LENGTH} characters.")
+        repeat = st.text_input("Repeat password", type="password", key="new_password_repeat")
+        if st.form_submit_button("Create account", type="primary", width="stretch"):
+            if password != repeat:
+                st.error("The two passwords do not match.")
+                return
+            try:
+                s.user = users.create_user(name, password)
+            except ValueError as error:
+                st.error(str(error))
+                return
+            except sqlite3.Error as error:
+                st.error(f"Accounts could not be opened. {error}")
+                return
+            st.rerun()
+
+
+def sign_out() -> None:
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
+
+
 def portfolio_snapshot(account: paper.Account) -> tuple[dict, PortfolioState, pd.DataFrame, float]:
     quotes = paper.saved_quotes()
-    history, peak = paper.observe(account, quotes)
+    history, peak = paper.observe(user_id(), account, quotes)
     return quotes, account.portfolio(quotes), history, peak
 
 
 def goal_page() -> None:
     s = st.session_state
+    if "saved_goal" not in s:
+        try:
+            last = users.latest_goal(user_id())
+        except DATA_ERRORS:
+            last = None
+        s.saved_goal = last[0] if last else ""
     markup('<section class="wg-hero"><h1>Start with a goal.<br><em>Know your limits.</em></h1>'
            '<p>Tell us what you want your money to do. WealthGuard will turn your goal into a practice investment plan.</p></section>')
     with st.form("goal_form"):
@@ -165,6 +222,10 @@ def goal_page() -> None:
             return
         s.saved_goal = goal.strip()
         s.profile = profile
+        try:
+            users.save_goal(user_id(), s.saved_goal, profile)
+        except DATA_ERRORS as error:
+            st.warning(f"Your goal could not be saved to your account. {error}")
         s.page = "review"
         st.rerun()
 
@@ -232,6 +293,10 @@ def run_page(account: paper.Account | None) -> None:
         s.run_error = None
         s.batch = uuid4().hex
         s.revision = account.revision if account is not None else 0
+        try:
+            users.record_plan(user_id(), s.batch, s.get("saved_goal", ""), profile, output)
+        except DATA_ERRORS:
+            pass  # the plan is still shown; only its history entry is missing
     s.events = events
     s.page = "result"
     st.rerun()
@@ -243,9 +308,10 @@ def apply_plan(account: paper.Account | None) -> None:
     try:
         if account is None:
             # An approved cash-only plan becomes a portfolio only when the user applies it.
-            paper.start(s.profile.balance)
-        paper.apply_plan(s.batch, s.revision, out.plan, out.approved_actions,
+            paper.start(user_id(), s.profile.balance)
+        paper.apply_plan(user_id(), s.batch, s.revision, out.plan, out.approved_actions,
                          s.profile, paper.saved_quotes())
+        users.mark_applied(user_id(), s.batch)
     except DATA_ERRORS as error:
         st.error(f"Practice trades could not be recorded. {error}")
         return
@@ -291,7 +357,7 @@ def result_page(account: paper.Account | None) -> None:
 @st.fragment(run_every="30s")
 def monitoring_values() -> None:
     try:
-        account = paper.read_account()
+        account = paper.read_account(user_id())
         if account is None:
             st.info("Apply an approved practice plan to start tracking your portfolio.")
             return
@@ -338,10 +404,26 @@ def monitoring_values() -> None:
     st.caption("Checks saved prices every 30 seconds while open. Returns exclude dividends, fees, and savings interest.")
 
 
+def plan_history_section() -> None:
+    try:
+        history = users.plan_history(user_id())
+    except DATA_ERRORS as error:
+        st.caption(f"Past plans could not be loaded. {error}")
+        return
+    if history.empty:
+        return
+    with st.expander("Your past plans"):
+        history["created_at"] = pd.to_datetime(history["created_at"], utc=True).dt.strftime("%Y-%m-%d %H:%M")
+        st.dataframe(history.rename(columns={
+            "created_at": "Run (UTC)", "goal": "Goal", "safety_check": "Safety check",
+            "trades": "Trades", "applied": "Applied"}), hide_index=True, width="stretch")
+
+
 def monitor_page() -> None:
     s = st.session_state
     heading("Monitoring your practice plan")
     monitoring_values()
+    plan_history_section()
     if s.get("events", {}).get("monitor") == "monitoring":
         with st.expander("Completed plan checklist"):
             markup(checklist(s.events))
@@ -355,18 +437,24 @@ def main() -> None:
     markup(STYLE)
     s = st.session_state
     s.setdefault("page", "goal")
+    if s.get("user") is None:
+        markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
+               '<span class="wg-mode">Simulation</span></div>')
+        sign_in_page()
+        return
     try:
-        account = paper.read_account()
+        account = paper.read_account(user_id())
     except DATA_ERRORS as error:
         st.error(f"Saved portfolio could not be opened. {error}")
         return
-    brand, link = st.columns([3, 1.4], vertical_alignment="center")
+    brand, link, who = st.columns([3, 1.4, 1.4], vertical_alignment="center")
     with brand:
         markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
                '<span class="wg-mode">Simulation</span></div>')
     if account is not None and s.page == "goal" and link.button("View portfolio", type="tertiary"):
         s.page = "monitor"
         st.rerun()
+    who.button(f"Sign out {s.user.username}", type="tertiary", on_click=sign_out)
 
     if s.page == "goal":
         goal_page()

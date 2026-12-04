@@ -285,7 +285,7 @@ Technical (existing live Data Agent) ─┐
 Fundamental (yfinance, daily) ────────┼─▶ SQLite ─▶ Analysis Agent ─▶ AnalysisResult adapter
 Social sentiment (SentiSense/StockTwits)┘
    ─▶ Bull vs Bear debate per asset ─▶ judge rating ─▶ debate-aware Decision Agent
-   ─▶ Safety Guard (block → revise loop) ─▶ Recommendation Agent ─▶ explanation
+   ─▶ Safety Guard (block → revise loop) ─▶ recommendation + explanation
 ```
 
 | New module | Role |
@@ -295,7 +295,6 @@ Social sentiment (SentiSense/StockTwits)┘
 | `agents/analysis_agent/result_adapter.py` | packages Analysis output + SQLite data as `AnalysisResult` |
 | `src/wealth_investor/research/` | Bull/Bear negotiation (rule engine; optional LLM wording) |
 | `agents/decision_agent_ext/` | judge, debate-aware wrapper, Safety Guard loop, recommendation, LLM explain/chat |
-| `agents/recommendation_agent/` | after the Decision Agent: better assets the user's settings left out, each re-checked by the Safety Guard |
 | `src/wealth_investor/orchestrator.py` | runs everything end to end |
 
 Existing agent code is not modified; new modules only call it.
@@ -313,7 +312,7 @@ python orchestrator.py --profile moderate --no-llm --offline   # no network: cac
 ## Run the project with the UI
 
 The Streamlit app runs the whole chain (data, analysis, Bull/Bear debate,
-decision, Safety Guard, Recommendation Agent, explanation) from the browser.
+decision, Safety Guard, recommendation, explanation) from the browser.
 Nothing is bought or sold. Run every command from the repository root in
 PowerShell.
 
@@ -380,14 +379,9 @@ It opens at <http://localhost:8501>.
 
 After a run, the results show:
 
-- the Safety Guard verdict, approved steps, cash left, safety rounds and the
-  number of recommended assets;
+- the Safety Guard verdict, approved steps, cash left and safety rounds;
 - the plan in words (language model or template);
-- tabs: **Debates**, **Decision**, **Safety rounds**, **Recommendation agent**,
-  **Analysis**;
-- **Better assets your settings left out**: each asset the Recommendation Agent
-  suggests, with an **Accept** button that re-runs the agents with that one
-  setting changed;
+- tabs: **Debates**, **Decision**, **Safety rounds**, **Analysis**;
 - **Ask about this plan**: a chat that answers from this run's numbers only.
 
 Toggles on the **Run the agents** page:
@@ -401,22 +395,39 @@ Toggles on the **Run the agents** page:
 | Scenario | How | Expected |
 |---|---|---|
 | Normal run | My portfolio → **Fresh start**, risk **moderate**, Run | Approved plan with debates and safety rounds |
-| Recommendation Agent | Set risk **conservative** and/or untick an asset type (e.g. commodities), Run | Assets your settings left out appear under **Recommendation agent**; **Accept** re-runs with the change |
-| Accept from chat | Type `accept the gold recommendation` (or the asset's name) | Asks for confirmation, then re-runs |
 | Too concentrated | Preset **Too concentrated**, Run | Part of SPY is sold to respect the one-asset limit |
 | Stop-loss | Preset **Drawdown drill**, Run | Trading is halted; no trades and no recommendations |
 | Offline | Turn on **Use cached prices only** | Runs from saved history |
 
-A recommendation appears only when an asset blocked by your settings scores
-higher than part of the plan and the Safety Guard approves a plan that buys it.
-Otherwise the tab says why each asset was not recommended.
+### User accounts and the user database
+
+The app asks you to sign in or create an account first. User data is kept in
+its own SQLite file, apart from the agents' market data:
+
+| File | Holds |
+|---|---|
+| `data/live/market_data.sqlite3` | market data only: prices, news, fundamentals, sentiment |
+| `data/users/wealthguard_users.sqlite3` | accounts, saved goals, plan history, each user's practice portfolio |
+
+| Table | Contents |
+|---|---|
+| `users` | username (unique, case-insensitive), salted scrypt password hash, created / last sign-in time |
+| `user_goals` | every goal a user submitted and the settings read from it; the latest one fills the goal box |
+| `plan_runs` | every plan the agents produced: settings, Safety Guard verdict, trades, explanation, when it was applied |
+| `paper_accounts`, `paper_trades`, `paper_values` | one practice portfolio per user: starting cash, trades, value history |
+
+- Passwords are never stored, only their hashes. Each user sees only their own data.
+- The first account created takes over the practice portfolio that older
+  versions kept in `market_data.sqlite3`; the market database is only read.
+- `data/users/` is git-ignored, so accounts never reach GitHub.
+- Code: `src/wealth_investor/users/` (database and accounts) and
+  `src/wealth_investor/portfolio/paper.py` (per-user practice portfolio).
 
 ### Run the tests from the terminal
 
 ```powershell
 $env:PYTHONPATH="src"
 python -m pytest -q
-python -m pytest tests\unit\recommendation_agent -q
 ```
 
 ### Credits

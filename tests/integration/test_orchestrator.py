@@ -101,19 +101,6 @@ def test_halted_portfolio_proposes_nothing(tmp_path):
               db_path=tmp_path / "r.sqlite3")
     assert out.approved_actions == []
     assert out.recommendation is None
-    report = out.asset_recommendations
-    assert report is None or report.recommendations == []
-
-
-def test_recommendation_agent_runs_after_the_decision_agent(tmp_path):
-    out = run(db_path=tmp_path / "r.sqlite3")
-
-    report = out.asset_recommendations
-    assert report is not None and report.note
-    assert "asset_recommendations" in out.fact_sheet
-    for rec in report.recommendations:
-        assert rec.symbol not in report.picked
-        assert rec.passed_safety_guard and rec.requires_confirmation
 
 
 def test_llm_explanation_with_invented_numbers_falls_back(tmp_path, monkeypatch):

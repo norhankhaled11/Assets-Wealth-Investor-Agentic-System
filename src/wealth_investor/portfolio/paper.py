@@ -1,4 +1,8 @@
-"""Persistent practice trades and portfolio valuation from saved market prices."""
+"""Persistent practice trades and portfolio valuation from saved market prices.
+
+Each user has their own practice portfolio in the user database
+(USERS_DATABASE_PATH); prices are read from the market database (DATABASE_PATH).
+"""
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -15,8 +19,9 @@ from wealth_investor.agents.decision_agent import (
     load_asset_types,
 )
 from wealth_investor.agents.safety_guard.safety_guard import GuardStatus, review_plan
-from wealth_investor.common.config import DATABASE_PATH
-from wealth_investor.data_agents.store import connect
+from wealth_investor.common.config import DATABASE_PATH, USERS_DATABASE_PATH
+from wealth_investor.data_agents.store import connect as connect_market
+from wealth_investor.users.store import connect
 
 
 @dataclass(frozen=True)
@@ -103,7 +108,7 @@ def saved_quotes(path: Path = DATABASE_PATH) -> dict[str, Quote]:
             quotes[symbol] = Quote(float(price), stamp, source)
 
     if path.is_file():
-        with connect(path) as db:
+        with connect_market(path) as db:
             prices = db.execute("""
                 SELECT h.symbol, h.close, h.date FROM daily_history h
                 JOIN (SELECT symbol, MAX(date) AS date FROM daily_history GROUP BY symbol) l
@@ -117,80 +122,88 @@ def saved_quotes(path: Path = DATABASE_PATH) -> dict[str, Quote]:
     return quotes
 
 
-def start(initial_cash: float, path: Path = DATABASE_PATH) -> None:
+def start(user_id: int, initial_cash: float, path: Path = USERS_DATABASE_PATH) -> None:
     if not isfinite(initial_cash) or initial_cash < 1:
         raise ValueError("Enter at least $1 in starting cash.")
     with connect(path) as db:
-        db.execute("INSERT OR IGNORE INTO paper_account VALUES (1, ?, ?)",
-                   (round(initial_cash, 2), _now()))
+        db.execute("INSERT OR IGNORE INTO paper_accounts (user_id, initial_cash, started_at) "
+                   "VALUES (?, ?, ?)", (user_id, round(initial_cash, 2), _now()))
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _account(db) -> Account | None:
-    row = db.execute("SELECT initial_cash FROM paper_account WHERE id = 1").fetchone()
+def _account(db, user_id: int) -> Account | None:
+    row = db.execute("SELECT initial_cash FROM paper_accounts WHERE user_id = ?", (user_id,)).fetchone()
     if row is None:
         return None
     account = Account(row[0], row[0])
     rows = db.execute("""
         SELECT action, symbol, amount, shares, price, price_at, recorded_at
-        FROM paper_trades ORDER BY trade_id
-    """)
+        FROM paper_trades WHERE user_id = ? ORDER BY trade_id
+    """, (user_id,))
     for trade in rows:
         account.record(dict(zip((col[0] for col in rows.description), trade)))
     return account
 
 
-def read_account(path: Path = DATABASE_PATH) -> Account | None:
-    if not path.is_file():
+def read_account(user_id: int, path: Path = USERS_DATABASE_PATH) -> Account | None:
+    if not Path(path).is_file():
         return None
     with connect(path) as db:
-        return _account(db)
+        return _account(db, user_id)
 
 
-def _peak(db, account: Account, value: float) -> float:
+def _peak(db, user_id: int, account: Account, value: float) -> float:
     return max(account.initial_cash, value,
-               db.execute("SELECT COALESCE(MAX(value), 0) FROM paper_values").fetchone()[0])
+               db.execute("SELECT COALESCE(MAX(value), 0) FROM paper_values WHERE user_id = ?",
+                          (user_id,)).fetchone()[0])
 
 
-def observe(account: Account, quotes: dict[str, Quote], path: Path = DATABASE_PATH):
+def observe(user_id: int, account: Account, quotes: dict[str, Quote],
+            path: Path = USERS_DATABASE_PATH):
     """Sample changes in value and return the persisted chart and observed peak."""
     with connect(path) as db:
         db.execute("BEGIN IMMEDIATE")
-        revision = db.execute("SELECT COUNT(*) FROM paper_trades").fetchone()[0]
+        revision = db.execute("SELECT COUNT(*) FROM paper_trades WHERE user_id = ?",
+                              (user_id,)).fetchone()[0]
         if revision == account.revision:
-            _record_value(db, account.portfolio(quotes).total_value())
-        values = pd.read_sql_query("SELECT recorded_at, value FROM paper_values ORDER BY id", db)
-        started_at = db.execute("SELECT started_at FROM paper_account").fetchone()[0]
+            _record_value(db, user_id, account.portfolio(quotes).total_value())
+        values = pd.read_sql_query("SELECT recorded_at, value FROM paper_values WHERE user_id = ? "
+                                   "ORDER BY id", db, params=(user_id,))
+        started_at = db.execute("SELECT started_at FROM paper_accounts WHERE user_id = ?",
+                                (user_id,)).fetchone()[0]
     baseline = pd.DataFrame({"recorded_at": [started_at], "value": [account.initial_cash]})
     history = pd.concat([baseline, values], ignore_index=True)
     return history, float(history["value"].max())
 
 
-def _record_value(db, value: float) -> None:
-    previous = db.execute("SELECT value FROM paper_values ORDER BY id DESC LIMIT 1").fetchone()
+def _record_value(db, user_id: int, value: float) -> None:
+    previous = db.execute("SELECT value FROM paper_values WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                          (user_id,)).fetchone()
     if previous is None or round(value, 2) != previous[0]:
-        db.execute("INSERT INTO paper_values (recorded_at, value) VALUES (?, ?)", (_now(), round(value, 2)))
+        db.execute("INSERT INTO paper_values (user_id, recorded_at, value) VALUES (?, ?, ?)",
+                   (user_id, _now(), round(value, 2)))
 
 
 def apply_plan(
-    batch: str, revision: int, plan: DecisionPlan, actions: list[ProposedAction],
+    user_id: int, batch: str, revision: int, plan: DecisionPlan, actions: list[ProposedAction],
     profile: UserProfile, quotes: dict[str, Quote], *, halted: bool = False,
-    path: Path = DATABASE_PATH,
+    path: Path = USERS_DATABASE_PATH,
 ) -> bool:
     """Replay an approved recommendation once, with a fresh safety check."""
     with connect(path) as db:
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM paper_trades WHERE batch_id = ?", (batch,)).fetchone():
+        if db.execute("SELECT 1 FROM paper_trades WHERE user_id = ? AND batch_id = ?",
+                      (user_id, batch)).fetchone():
             return False
-        account = _account(db)
+        account = _account(db, user_id)
         if account is None or account.revision != revision:
             raise ValueError("The practice portfolio changed. Run the agents again.")
         portfolio = account.portfolio(quotes, halted=halted)
         report = review_plan(plan.model_copy(update={"actions": actions}), profile, portfolio,
-                             load_asset_types(), _peak(db, account, portfolio.total_value()))
+                             load_asset_types(), _peak(db, user_id, account, portfolio.total_value()))
         if report.status != GuardStatus.APPROVED or report.trading_halted:
             raise ValueError(report.message)
 
@@ -212,8 +225,9 @@ def apply_plan(
             account.record(trade)
             db.execute("""
                 INSERT INTO paper_trades
-                    (batch_id, action, symbol, amount, shares, price, price_at, recorded_at)
-                VALUES (:batch_id, :action, :symbol, :amount, :shares, :price, :price_at, :recorded_at)
-            """, {**trade, "batch_id": batch})
-        _record_value(db, account.portfolio(quotes).total_value())
+                    (user_id, batch_id, action, symbol, amount, shares, price, price_at, recorded_at)
+                VALUES (:user_id, :batch_id, :action, :symbol, :amount, :shares, :price, :price_at,
+                        :recorded_at)
+            """, {**trade, "user_id": user_id, "batch_id": batch})
+        _record_value(db, user_id, account.portfolio(quotes).total_value())
         return True
