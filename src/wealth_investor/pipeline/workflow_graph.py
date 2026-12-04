@@ -44,10 +44,6 @@ def _after_guard(state: WorkflowState) -> str:
     return "Blocked and can revise" if can_revise(state["outcome"]) else "Final guard outcome"
 
 
-def _after_decision(state: WorkflowState) -> str:
-    return "Check plan" if state.get("revision_changed", True) else "No revision possible"
-
-
 def compile_workflow(
     *,
     load_data: Callable[[WorkflowState], dict],
@@ -69,10 +65,7 @@ def compile_workflow(
     graph.add_edge("Load data", "Analysis Agent")
     graph.add_edge("Analysis Agent", "Bull / Bear Debate and Judge")
     graph.add_edge("Bull / Bear Debate and Judge", "Decision Agent")
-    graph.add_conditional_edges("Decision Agent", _after_decision, {
-        "Check plan": "Safety Guard",
-        "No revision possible": "Return outcome",
-    })
+    graph.add_edge("Decision Agent", "Safety Guard")
     graph.add_conditional_edges("Safety Guard", _after_guard, {
         "Blocked and can revise": "Decision Agent",
         "Final guard outcome": "Return outcome",
