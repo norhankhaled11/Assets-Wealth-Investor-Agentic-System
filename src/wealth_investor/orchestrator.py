@@ -40,13 +40,16 @@ from wealth_investor.agents.decision_agent.goal_parser import (
     DEFAULT_TRANSACTION_SHARE,
 )
 from wealth_investor.agents.decision_agent_ext.debate_aware import make_debate_aware_decisions
-from wealth_investor.agents.decision_agent_ext.guard_loop import negotiate
+from wealth_investor.agents.decision_agent_ext.guard_loop import check_plan, revise_blocked_plan
 from wealth_investor.agents.decision_agent_ext.llm import answer_question, decision_llm, explain
 from wealth_investor.agents.decision_agent_ext.recommendation import recommend
 from wealth_investor.common import llm_client
-from wealth_investor.common.config import DATABASE_PATH, STALE_AFTER_HOURS, load_env
+from wealth_investor.common.config import (
+    DATABASE_PATH, MAX_REVISION_ROUNDS, STALE_AFTER_HOURS, load_env,
+)
 from wealth_investor.common.schemas import DecisionOutput
 from wealth_investor.data_agents import store
+from wealth_investor.pipeline.workflow_graph import WorkflowState, compile_workflow
 from wealth_investor.research import run_debates
 from wealth_investor.research.prompts import make_wording
 
@@ -184,9 +187,44 @@ def run_pipeline(
     savings_rate = load_savings_rate(profile.balance) if savings_rate is None else savings_rate
     peak = max(peak_value or 0.0, portfolio.total_value())
 
-    # 2. Analysis Agent + adapter
+    state: WorkflowState = {
+        "profile": profile,
+        "portfolio": portfolio,
+        "asset_types": asset_types,
+        "savings_rate": savings_rate,
+        "peak": peak,
+        "prices": prices,
+        "db_path": db_path,
+        "offline": offline,
+        "warnings": warnings,
+        "llm": llm,
+        "wording": wording,
+        "debate_settings": debate_settings,
+        "report": report,
+        "log": log,
+    }
+    return build_workflow().invoke(
+        state, config={"recursion_limit": 2 * MAX_REVISION_ROUNDS + 10}
+    )["output"]
+
+
+def _load_data(state: WorkflowState) -> dict:
+    prices = state["prices"]
+    db_path = state["db_path"]
+    offline = state["offline"]
+    warnings = state["warnings"]
+    report = state["report"]
     history = prices if prices is not None else load_prices(db_path, offline, warnings)
     report("data", "completed" if history is not None and not history.empty else "unavailable")
+    return {"history": history}
+
+
+def _analyze(state: WorkflowState) -> dict:
+    history = state["history"]
+    db_path = state["db_path"]
+    warnings = state["warnings"]
+    savings_rate = state["savings_rate"]
+    report = state["report"]
     try:
         analysis = (
             run_analysis(history, db_path=db_path)
@@ -207,17 +245,68 @@ def run_pipeline(
     results = to_results(analysis, savings_rate, db_path) if analysis is not None else []
     report("analysis", "completed" if results else "unavailable")
     report("risk", "completed" if results else "unavailable")
+    return {"analysis": analysis, "results": results}
 
-    # 3. Bull/Bear debate per asset, judged by the Decision Agent
+
+def _debate(state: WorkflowState) -> dict:
+    results = state["results"]
+    debate_settings = state["debate_settings"]
+    wording = state["wording"]
+    report = state["report"]
     debates = run_debates(results, debate_settings, wording)
     report("debate", "completed" if debates else "skipped")
     ratings = {d.symbol: d.rating for d in debates}
+    return {"debates": debates, "ratings": ratings}
 
-    # 4. Debate-aware Decision Agent, then the Safety Guard negotiation
+
+def _decide(state: WorkflowState) -> dict:
+    if "outcome" in state:
+        outcome = revise_blocked_plan(state["outcome"], state["profile"], state["portfolio"])
+        return {
+            "revision_changed": outcome.plan is not state["plan"],
+            "outcome": outcome,
+            "plan": outcome.plan,
+        }
+
+    analysis = state["analysis"]
+    ratings = state["ratings"]
+    profile = state["profile"]
+    portfolio = state["portfolio"]
+    asset_types = state["asset_types"]
+    savings_rate = state["savings_rate"]
+    report = state["report"]
     plan = make_debate_aware_decisions(analysis, ratings, profile, portfolio,
                                        asset_types=asset_types, savings_rate=savings_rate)
     report("decision", "completed" if plan.status == "PROPOSED" else "no_action")
-    outcome = negotiate(plan, profile, portfolio, asset_types, peak)
+    return {"plan": plan}
+
+
+def _check_safety(state: WorkflowState) -> dict:
+    previous = state.get("outcome")
+    rounds = previous.rounds if previous else []
+    outcome = check_plan(
+        state["plan"], state["profile"], state["portfolio"],
+        state["asset_types"], state["peak"], rounds,
+    )
+    return {"outcome": outcome}
+
+
+def _build_output(state: WorkflowState) -> dict:
+    outcome = state["outcome"]
+    report = state["report"]
+    analysis = state["analysis"]
+    ratings = state["ratings"]
+    results = state["results"]
+    profile = state["profile"]
+    portfolio = state["portfolio"]
+    asset_types = state["asset_types"]
+    savings_rate = state["savings_rate"]
+    peak = state["peak"]
+    debates = state["debates"]
+    llm = state["llm"]
+    warnings = state["warnings"]
+    log = state["log"]
+    db_path = state["db_path"]
     report("guard", "halted" if outcome.report.trading_halted else outcome.status.lower())
 
     # 5. One outside-constraint recommendation (never applied automatically)
@@ -242,7 +331,20 @@ def run_pipeline(
                           getattr(llm, "log", []), db_path)
         except Exception as error:
             output.warnings.append(f"Run not logged: {error}")
-    return output
+    return {"output": output}
+
+
+def build_workflow():
+    """Build the executable agent graph used by the CLI and Streamlit."""
+    return compile_workflow(
+        load_data=_load_data,
+        analysis_agent=_analyze,
+        debate_and_judge=_debate,
+        decision_agent=_decide,
+        safety_guard=_check_safety,
+        build_output=_build_output,
+    )
+
 
 
 # ------------------------------------------------------------------ CLI

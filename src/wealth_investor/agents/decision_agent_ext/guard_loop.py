@@ -36,38 +36,48 @@ def _label(action) -> str:
     return f"{action.action.value} {action.symbol or ''} ${action.amount:,.2f}".replace("  ", " ")
 
 
+def check_plan(
+    plan: DecisionPlan, profile: UserProfile, portfolio: PortfolioState,
+    asset_types: dict[str, str], peak_value: float | None, rounds: list[RevisionRound],
+    max_rounds: int = MAX_REVISION_ROUNDS,
+) -> Negotiation:
+    report = review_plan(plan, profile, portfolio, asset_types, peak_value)
+    status = report.status.value if isinstance(report.status, GuardStatus) else str(report.status)
+    if status != "BLOCKED" or len(rounds) >= max_rounds:
+        rounds = [*rounds, RevisionRound(round=len(rounds) + 1, status=status)]
+    return Negotiation(status, plan, report, rounds)
+
+
+def revise_blocked_plan(
+    outcome: Negotiation, profile: UserProfile, portfolio: PortfolioState,
+) -> Negotiation:
+    request = outcome.report.request
+    blocked = request.action
+    revised = revise_action(request, profile, outcome.report.portfolio_at_block or portfolio)
+    rounds = [*outcome.rounds, RevisionRound(
+        round=len(outcome.rounds) + 1, status=outcome.status, rule=request.rule.value,
+        blocked_action=_label(blocked), revision=_label(revised),
+    )]
+    plan = outcome.plan
+    if revised != blocked:
+        actions = [revised if action is blocked else action for action in plan.actions]
+        plan = plan.model_copy(update={"actions": actions})
+    return Negotiation(outcome.status, plan, outcome.report, rounds)
+
+
+def can_revise(outcome: Negotiation, max_rounds: int = MAX_REVISION_ROUNDS) -> bool:
+    return outcome.status == "BLOCKED" and len(outcome.rounds) < max_rounds
+
+
 def negotiate(plan: DecisionPlan, profile: UserProfile, portfolio: PortfolioState,
               asset_types: dict[str, str], peak_value: float | None = None,
               max_rounds: int = MAX_REVISION_ROUNDS) -> Negotiation:
     rounds: list[RevisionRound] = []
-    report = None
-
-    for number in range(1, max_rounds + 1):
-        report = review_plan(plan, profile, portfolio, asset_types, peak_value)
-        status = report.status.value if isinstance(report.status, GuardStatus) else str(report.status)
-
-        if status != "BLOCKED":
-            rounds.append(RevisionRound(round=number, status=status))
-            return Negotiation(status, plan, report, rounds)
-
-        blocked = report.request.action
-        at_block = report.portfolio_at_block or portfolio
-        revised = revise_action(report.request, profile, at_block)
-        rounds.append(RevisionRound(
-            round=number, status=status, rule=report.request.rule.value,
-            blocked_action=_label(blocked), revision=_label(revised),
-        ))
-
-        if revised == blocked:  # no concession possible: stop instead of looping
-            break
-
-        actions = [revised if a is blocked else a for a in plan.actions]
-        plan = plan.model_copy(update={"actions": actions})
-    else:
-        # Rounds used up: one last check so the caller sees the real status
-        report = review_plan(plan, profile, portfolio, asset_types, peak_value)
-        status = report.status.value if isinstance(report.status, GuardStatus) else str(report.status)
-        rounds.append(RevisionRound(round=max_rounds + 1, status=status))
-        return Negotiation(status, plan, report, rounds)
-
-    return Negotiation("BLOCKED", plan, report, rounds)
+    while True:
+        outcome = check_plan(plan, profile, portfolio, asset_types, peak_value, rounds, max_rounds)
+        if not can_revise(outcome, max_rounds):
+            return outcome
+        outcome = revise_blocked_plan(outcome, profile, portfolio)
+        if outcome.plan is plan:
+            return outcome
+        plan, rounds = outcome.plan, outcome.rounds

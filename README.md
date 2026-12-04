@@ -295,11 +295,15 @@ Social sentiment (SentiSense/StockTwits)┘
 | `agents/analysis_agent/result_adapter.py` | packages Analysis output + SQLite data as `AnalysisResult` |
 | `src/wealth_investor/research/` | Bull/Bear negotiation (rule engine; optional LLM wording) |
 | `agents/decision_agent_ext/` | judge, debate-aware wrapper, Safety Guard loop, recommendation, LLM explain/chat |
-| `src/wealth_investor/orchestrator.py` | runs everything end to end |
+| `src/wealth_investor/orchestrator.py` | runs the agent workflow through LangGraph |
+| `src/wealth_investor/pipeline/workflow_graph.py` | defines the agent handoffs and Safety Guard revision routes |
 
-Existing agent code is not modified; new modules only call it.
+Open **Agent workflow** on the Streamlit results page to see the graph that
+runs the orchestrator, including the route from a blocked plan through revision
+and back to the Safety Guard.
 
 ```powershell
+python -m pip install -r src\wealth_investor\common\requirements.txt
 copy .env.example .env    # then fill in the free keys
 $env:PYTHONPATH="src"
 python -m wealth_investor.data_agents.runner --once        # fundamentals + social once
