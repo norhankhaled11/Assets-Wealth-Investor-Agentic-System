@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,8 +19,13 @@ from wealth_investor.agents.decision_agent import PortfolioState
 from wealth_investor.agents.decision_agent.goal_parser import extract_goal
 from wealth_investor.agents.decision_agent.explanations import money
 from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
-from wealth_investor.orchestrator import build_workflow, run_pipeline
+from wealth_investor.agents.decision_agent_ext.llm import (
+    answer_question, decision_llm, template_explanation,
+)
+from wealth_investor.common import llm_client
+from wealth_investor.orchestrator import apply_update, build_workflow, run_pipeline
 from wealth_investor.pipeline.workflow_graph import workflow_dot
+from wealth_investor.data_agents import sync as data_sync
 from wealth_investor.portfolio import paper
 from wealth_investor import users
 
@@ -129,6 +135,62 @@ def checklist(events: dict[str, str], *, running: bool = False) -> str:
             f'<strong>{esc(label)}</strong><span class="wg-status">{esc(status)}</span></li>'
         )
     return '<ul class="wg-summary" aria-label="Agent checklist" aria-live="polite">' + "".join(rows) + '</ul>'
+
+
+@st.cache_resource(show_spinner=False)
+def start_gap_sync() -> threading.Thread:
+    """Once per app start: fetch the market data missed while the PC was off."""
+    def run() -> None:
+        try:
+            data_sync.run_sync(log=lambda line: None)
+        except Exception as error:  # never break the app over a data download
+            print(f"gap sync failed: {error}")
+    worker = threading.Thread(target=run, name="gap-sync", daemon=True)
+    worker.start()
+    return worker
+
+
+DATASET_LABELS = {"news": "News", "bars_1m": "1-minute prices", "daily": "Daily closes",
+                  "savings_rates": "Savings rates", "cbe_fx": "CBE exchange rates"}
+
+
+def market_data_section() -> None:
+    markup('<h3 class="wg-heading">Market data</h3>')
+    try:
+        status = data_sync.sync_status()
+    except DATA_ERRORS as error:
+        st.caption(f"Data status could not be read. {error}")
+        return
+    running = start_gap_sync().is_alive()
+    if status.empty:
+        st.info("Filling in market data for the first time..." if running
+                else "No market data synced yet.")
+    else:
+        rows = []
+        for dataset, group in status.groupby("dataset", sort=False):
+            oldest = pd.to_datetime(group["synced_until"], utc=True, format="ISO8601").min()
+            problems = group[~group["last_status"].str.startswith(("ok", "skipped"))]
+            skipped = group[group["last_status"].str.startswith("skipped")]
+            note = ("Not collected: " + skipped["last_status"].iloc[0].split(": ", 1)[-1]
+                    if len(skipped) == len(group) else
+                    f"Retrying {', '.join(problems['symbol'])}" if len(problems) else "Up to date")
+            rows.append({"Data": DATASET_LABELS.get(dataset, dataset),
+                         "Complete up to (UTC)": oldest.strftime("%Y-%m-%d %H:%M"),
+                         "Added last run": int(group["rows_added"].sum()), "Status": note})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        if "news" not in set(status["dataset"]):
+            st.caption("News is not synced yet: it needs FINNHUB_API_KEY in .env and the Data "
+                       "Agent requirements installed (finnhub-python, vaderSentiment).")
+        st.caption("Data missed while the computer was off is fetched automatically when the app "
+                   "or the data agents start." + (" Catching up now..." if running else ""))
+    if st.button("Update market data now", disabled=running, key="sync_now"):
+        with st.spinner("Fetching missed news and prices..."):
+            try:
+                results = data_sync.run_sync(log=lambda line: None)
+            except Exception as error:
+                st.error(f"Update failed. {error}")
+                return
+        st.success(f"Added {sum(r.rows_added for r in results)} new rows.")
 
 
 def user_id() -> int:
@@ -256,6 +318,14 @@ def review_page() -> None:
     heading("What we understood")
     st.text(profile.goal)
     markup(settings_list(profile))
+    has_key = llm_client.available()
+    s.use_llm = st.toggle("Explain with the language model", value=bool(s.get("use_llm", has_key)) and has_key,
+              key="use_llm_switch", disabled=not has_key,
+              help="The Decision Agent writes its reasoning and answers your questions with a "
+                   "language model. It may only use numbers the agents computed.")
+    if not has_key:
+        st.caption("No language-model key found. Add GROQ_API_KEY or GEMINI_API_KEY to the .env "
+                   "file and restart the app to turn this on. Without it, the agent uses template text.")
     submitted = st.button("Run my plan", type="primary", width="stretch")
     if st.button("Back to my goal", type="tertiary"):
         s.page = "goal"
@@ -288,7 +358,9 @@ def run_page(account: paper.Account | None) -> None:
                 s.separate_budget = True
                 portfolio, peak = PortfolioState(cash=profile.balance), profile.balance
         output = run_pipeline(profile, portfolio=portfolio, peak_value=peak,
-                              use_llm=False, on_progress=update)
+                              use_llm=bool(s.get("use_llm")) and llm_client.available(),
+                              on_progress=update)
+        s.chat, s.pending_change = [], None
     except Exception as error:
         first_pending = next((stage for stage, _ in STAGES if stage != "monitor" and stage not in events), None)
         if first_pending is not None:
@@ -329,6 +401,114 @@ def apply_plan(account: paper.Account | None) -> None:
     st.rerun()
 
 
+def explanation_source(out) -> str:
+    if out.explanation.strip() == template_explanation(out.fact_sheet).strip():
+        if st.session_state.get("use_llm") and llm_client.available():
+            return "Template text: the language model did not answer, or used a number the agents did not compute."
+        return "Template text. Turn on the language model on the review page for a written explanation."
+    return "Written by the language model from the agents' numbers."
+
+
+def decision_details(out) -> None:
+    """The numbers behind the explanation, folded away under the conversation."""
+    facts = out.fact_sheet
+    with st.expander("The numbers behind this decision"):
+        if facts.get("actions"):
+            st.markdown("**Each decision and its reason**")
+            st.dataframe(pd.DataFrame([{
+                "Action": a["action"].replace("_", " ").title(), "Investment": a["symbol"],
+                "Amount": a["amount"], "Reason": a["reason"],
+            } for a in facts["actions"]]), hide_index=True, width="stretch")
+        if facts.get("skipped"):
+            st.markdown("**Not bought, and why**")
+            st.dataframe(pd.DataFrame([{"Investment": k, "Reason": v} for k, v in facts["skipped"].items()]),
+                         hide_index=True, width="stretch")
+        if facts.get("debates"):
+            st.markdown("**Bull vs Bear debate behind each rating**")
+            st.dataframe(pd.DataFrame([{
+                "Investment": symbol, "Rating": d["rating"], "Bull score": d["bull_score"],
+                "Bear score": d["bear_score"], "Deciding points": d["deciding"],
+            } for symbol, d in facts["debates"].items()]), hide_index=True, width="stretch")
+        if facts.get("revisions"):
+            st.markdown("**Safety Guard rounds**")
+            st.dataframe(pd.DataFrame([{
+                "Round": r["round"], "Result": r["status"].title(),
+                "Rule": r.get("rule") or "", "Blocked step": r.get("blocked_action") or "",
+                "What the Decision Agent changed": r.get("revision") or "",
+            } for r in facts["revisions"]]), hide_index=True, width="stretch")
+        for warning in out.warnings:
+            st.caption(warning)
+
+
+def follow_ups(facts: dict) -> list[str]:
+    """One-click questions that fit this plan."""
+    questions = ["Explain it more simply"]
+    bought = [a["symbol"] for a in facts.get("actions", []) if a["symbol"] != "SAVINGS"]
+    if bought:
+        questions.append(f"Why {bought[0]}?")
+    elif facts.get("actions"):
+        questions.append("Why put the money in savings?")
+    skipped = list(facts.get("skipped", {}))
+    if skipped:
+        questions.append(f"Why not {skipped[0]}?")
+    questions.append("What did the Safety Guard check?")
+    return questions
+
+
+def ask_agent(out, question: str) -> None:
+    s = st.session_state
+    llm = decision_llm() if s.get("use_llm") and llm_client.available() else None
+    with st.spinner("The Decision Agent is thinking..."):
+        answer, intent = answer_question(question, out.fact_sheet, s.chat, llm)
+    answer = answer.removesuffix(" (yes/no)")
+    s.chat += [{"role": "user", "text": question}, {"role": "agent", "text": answer}]
+    s.pending_change = intent if intent["kind"] != "question" else None
+
+
+def conversation_section(out) -> None:
+    """The Decision Agent presents its decision as a conversation the user can continue."""
+    s = st.session_state
+    s.setdefault("chat", [])
+    s.setdefault("pending_change", None)
+    markup('<h3 class="wg-heading">Talk to the Decision Agent</h3>')
+    st.caption(explanation_source(out))
+
+    with st.chat_message("assistant"):
+        st.markdown(esc(out.explanation).replace("\n", "  \n"), unsafe_allow_html=True)
+    for message in s.chat:
+        with st.chat_message("user" if message["role"] == "user" else "assistant"):
+            st.markdown(esc(message["text"]), unsafe_allow_html=True)
+
+    change = s.pending_change
+    if change:
+        yes, no = st.columns(2)
+        if yes.button("Yes, run the plan again", type="primary", width="stretch", key="confirm_change"):
+            s.profile = apply_update(s.profile, change["profile_update"])
+            s.pending_change = None
+            s.page = "run"
+            st.rerun()
+        if no.button("No, keep this plan", width="stretch", key="cancel_change"):
+            s.pending_change = None
+            s.chat.append({"role": "agent", "text": "OK, I kept the plan as it is."})
+            st.rerun()
+    else:
+        st.caption("Not clear? Ask a follow-up:")
+        asked = {m["text"] for m in s.chat if m["role"] == "user"}
+        options = [q for q in follow_ups(out.fact_sheet) if q not in asked]
+        if options:
+            cols = st.columns(len(options))
+            for i, (col, question) in enumerate(zip(cols, options)):
+                if col.button(question, key=f"follow_up_{i}", width="stretch"):
+                    ask_agent(out, question)
+                    st.rerun()
+
+    question = st.chat_input("Ask the Decision Agent anything about this plan, or ask for a change")
+    if question:
+        ask_agent(out, question)
+        st.rerun()
+    decision_details(out)
+
+
 def result_page(account: paper.Account | None) -> None:
     s = st.session_state
     out = s.output
@@ -353,10 +533,7 @@ def result_page(account: paper.Account | None) -> None:
                 apply_plan(account)
         else:
             st.info("The plan was checked. It has no trades to apply.")
-        with st.expander("Why this plan?"):
-            st.text(out.explanation)
-            for warning in out.warnings:
-                st.caption(warning)
+        conversation_section(out)
     with st.expander("Agent workflow"):
         st.graphviz_chart(workflow_dot(build_workflow()))
     if st.button("Revise my goal", type="tertiary"):
@@ -504,6 +681,7 @@ def profile_page(account: paper.Account | None) -> None:
         st.button("Plan again with this goal", type="tertiary", on_click=go, args=("goal", goal))
 
     plan_history_section()
+    market_data_section()
 
 
 def main() -> None:
@@ -511,6 +689,7 @@ def main() -> None:
     markup(STYLE)
     s = st.session_state
     s.setdefault("page", "profile")
+    start_gap_sync()
     if s.get("user") is None:
         markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
                '<span class="wg-mode">Simulation</span></div>')

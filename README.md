@@ -403,6 +403,56 @@ Toggles on the **Run the agents** page:
 | Stop-loss | Preset **Drawdown drill**, Run | Trading is halted; no trades and no recommendations |
 | Offline | Turn on **Use cached prices only** | Runs from saved history |
 
+### Filling data gaps (when the PC was off)
+
+The live Data Agent saves only what arrives while it runs. The gap sync
+(`src/wealth_investor/data_agents/sync.py`) fetches what was missed and stores it
+in the same tables, so the history has no holes. A bookmark per dataset and
+stock (table `sync_state`) records how far the data is complete; each run starts
+from there.
+
+| Data | Source | How far back a gap can be filled |
+|---|---|---|
+| News + headline sentiment | Finnhub (`FINNHUB_API_KEY`) | up to 365 days |
+| 1-minute price bars | Yahoo Finance | about 29 days; minutes the live agent already saved are kept |
+| Daily closes | Yahoo Finance | no limit; only new days are added |
+| Savings rates | the live agent's latest rate | every rate seen is kept in `bank_savings_rate_history` |
+| Exchange rates (EGP) | Central Bank of Egypt historical-data page | from 25 Nov 2014; buy and sell for 9 currencies in `cbe_exchange_rates` |
+
+It runs automatically when the data agents start (then every 6 hours) and when
+the app starts. The profile page shows how far each dataset is complete and has
+an **Update market data now** button. To run it by hand:
+
+```powershell
+$env:PYTHONPATH="src"
+python -m wealth_investor.data_agents.sync
+```
+
+Fundamentals, social sentiment and individual live trades are snapshots of the
+moment and cannot be fetched for past days.
+
+### The Decision Agent's reasoning and chat
+
+After a run, the result page shows **Why the Decision Agent chose this**: a
+plain-language explanation, each decision with its reason, what was not
+bought and why, the Bull vs Bear debate behind each rating, and the Safety
+Guard rounds. Below it, **Ask the Decision Agent** answers questions about the
+plan; asking for a change ("less risk", "add gold") re-runs the plan only
+after you press **Yes**.
+
+The explanation and the chat use a language model when an API key is in `.env`:
+
+```text
+GROQ_API_KEY=your-key     # free key from console.groq.com (used first)
+GEMINI_API_KEY=your-key   # optional backup, from aistudio.google.com
+```
+
+Restart the app after editing `.env`. The review page then shows **Explain
+with the language model** switched on. The model only rewords facts the agents
+computed: a reply containing a number the agents did not produce is discarded
+and template text is shown instead. Without a key everything still works with
+template text.
+
 ### User accounts and the user database
 
 The app asks you to sign in or create an account first. User data is kept in
