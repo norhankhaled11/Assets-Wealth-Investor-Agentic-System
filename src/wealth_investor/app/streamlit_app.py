@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 import sqlite3
 import sys
 import threading
@@ -18,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from wealth_investor.agents.decision_agent import PortfolioState
 from wealth_investor.agents.decision_agent.goal_parser import extract_goal
 from wealth_investor.agents.decision_agent.explanations import money
-from wealth_investor.agents.safety_guard import monitor
+from wealth_investor.agents.safety_guard import Monitor as monitor
 from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
 from wealth_investor.agents.decision_agent_ext.llm import (
     answer_question, decision_llm, template_explanation,
@@ -72,12 +73,23 @@ STYLE = """
 [data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"]{background:var(--green);border-color:var(--green);color:white}
 [data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-primaryFormSubmit"]:hover{background:#104630;border-color:#104630;color:white}
 [data-testid="stExpander"] details{border:1px solid var(--rule);background:var(--card);border-radius:13px}
+.st-key-decision_chat{background:var(--card);border:1px solid var(--rule);border-radius:24px;padding:clamp(.9rem,3vw,1.6rem);box-shadow:0 14px 36px #183b2810}
+.wg-chat-heading{margin:0;padding:0;color:var(--ink);font-size:clamp(1.3rem,4vw,1.7rem);font-weight:750;letter-spacing:-.045em}
+.st-key-decision_transcript{border-top:1px solid var(--rule);padding-top:1rem}
+.st-key-decision_transcript [data-testid="stChatMessage"]{width:fit-content;max-width:94%;padding:.8rem 1rem;background:#f2f6f2;color:var(--ink);border:1px solid #e4ece4;border-radius:6px 18px 18px 18px}
+.st-key-decision_transcript [data-testid="stChatMessage"]:has(.wg-chat-user){margin-left:auto;flex-direction:row-reverse;background:#e2f3e9;border-color:#d2eadc;border-radius:18px 6px 18px 18px}
+.wg-chat-sender{display:block;margin-bottom:.3rem;color:var(--green);font-size:.75rem;font-weight:750}
+.wg-chat-copy{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.st-key-decision_suggestions [data-testid="stBaseButton-secondary"]{min-height:36px;border-radius:999px;border-color:#d2e3d7;background:#f6faf6;color:var(--green);font-size:.82rem;text-align:left}
+.st-key-decision_suggestions [data-testid="stBaseButton-secondary"]:hover{border-color:var(--green);background:var(--mint)}
+.st-key-decision_chat [data-testid="stChatInput"]{border-radius:16px}
 @media(max-width:540px){
   .block-container{padding-top:1rem}
   .wg-hero{padding-top:2.3rem}
   .wg-row strong{font-size:.86rem}
   .wg-status{font-size:.72rem}
   [data-testid="stForm"]{padding:.85rem}
+  .st-key-decision_transcript [data-testid="stChatMessage"]{max-width:100%;padding:.65rem .75rem}
 }
 </style>
 """
@@ -106,7 +118,20 @@ STATUSES = {
 }
 ASSET_LABELS = {"stocks": "Stocks & equity funds", "property_funds": "Property funds",
                 "commodities": "Commodities", "savings": "Bank savings"}
+INVESTMENT_LABELS = {
+    "AAPL": "Apple stock",
+    "SPY": "S&P 500 index fund",
+    "QQQ": "Nasdaq-100 index fund",
+    "VNQ": "Vanguard real estate fund",
+    "GLD": "Gold fund",
+    "SAVINGS": "Bank savings",
+}
+INVESTMENT_TICKER = re.compile(r"\b(?:" + "|".join(map(re.escape, INVESTMENT_LABELS)) + r")\b")
 DATA_ERRORS = (ValueError, sqlite3.Error)
+
+
+def investment_label(symbol: str | None) -> str:
+    return INVESTMENT_LABELS.get(symbol, symbol) if symbol else ""
 
 
 def esc(value: object) -> str:
@@ -340,8 +365,8 @@ def review_page() -> None:
     has_key = llm_client.available()
     s.use_llm = st.toggle("Explain with the language model", value=bool(s.get("use_llm", has_key)) and has_key,
               key="use_llm_switch", disabled=not has_key,
-              help="The Decision Agent writes its reasoning and answers your questions with a "
-                   "language model. It may only use numbers the agents computed.")
+              help="The Decision Agent can use a language model to answer questions about your "
+                   "plan, saved goals, practice portfolio, and recent plan history.")
     if not has_key:
         st.caption("No language-model key found. Add GROQ_API_KEY or GEMINI_API_KEY to the .env "
                    "file and restart the app to turn this on. Without it, the agent uses template text.")
@@ -438,17 +463,21 @@ def decision_details(out) -> None:
         if facts.get("actions"):
             st.markdown("**Each decision and its reason**")
             st.dataframe(pd.DataFrame([{
-                "Action": a["action"].replace("_", " ").title(), "Investment": a["symbol"],
+                "Action": a["action"].replace("_", " ").title(),
+                "Investment": investment_label(a["symbol"]),
                 "Amount": a["amount"], "Reason": a["reason"],
             } for a in facts["actions"]]), hide_index=True, width="stretch")
         if facts.get("skipped"):
             st.markdown("**Not bought, and why**")
-            st.dataframe(pd.DataFrame([{"Investment": k, "Reason": v} for k, v in facts["skipped"].items()]),
+            st.dataframe(pd.DataFrame([
+                {"Investment": investment_label(symbol), "Reason": reason}
+                for symbol, reason in facts["skipped"].items()
+            ]),
                          hide_index=True, width="stretch")
         if facts.get("debates"):
             st.markdown("**Bull vs Bear debate behind each rating**")
             st.dataframe(pd.DataFrame([{
-                "Investment": symbol, "Rating": d["rating"], "Bull score": d["bull_score"],
+                "Investment": investment_label(symbol), "Rating": d["rating"], "Bull score": d["bull_score"],
                 "Bear score": d["bear_score"], "Deciding points": d["deciding"],
             } for symbol, d in facts["debates"].items()]), hide_index=True, width="stretch")
         if facts.get("revisions"):
@@ -467,24 +496,73 @@ def follow_ups(facts: dict) -> list[str]:
     questions = ["Explain it more simply"]
     bought = [a["symbol"] for a in facts.get("actions", []) if a["symbol"] != "SAVINGS"]
     if bought:
-        questions.append(f"Why {bought[0]}?")
+        questions.append(f"Why did you pick {investment_label(bought[0])}?")
     elif facts.get("actions"):
         questions.append("Why put the money in savings?")
     skipped = list(facts.get("skipped", {}))
     if skipped:
-        questions.append(f"Why not {skipped[0]}?")
+        questions.append(f"Why did you skip {investment_label(skipped[0])}?")
     questions.append("What did the Safety Guard check?")
     return questions
+
+
+def saved_chat_context() -> dict:
+    """Read the signed-in investor's saved context without changing the account."""
+    if st.session_state.get("user") is None:
+        return {}
+    owner = user_id()
+    context = {}
+    saved_goal = users.latest_goal(owner)
+    if saved_goal:
+        goal, profile = saved_goal
+        context["goal"] = goal
+        context["profile"] = profile.model_dump(mode="json")
+    summary = users.account_summary(owner)
+    context["plan_counts"] = {key: summary[key] for key in ("plans", "applied")}
+    context["recent_plans"] = users.plan_history(owner, limit=5).to_dict("records")
+    account = paper.read_account(owner)
+    if account:
+        portfolio = account.portfolio(paper.saved_quotes())
+        context["portfolio"] = {
+            "starting_cash": money(account.initial_cash),
+            "cash": money(portfolio.cash),
+            "savings": money(portfolio.savings),
+            "total": money(portfolio.total_value()),
+            "investments": ", ".join(
+                f"{investment_label(symbol)} ({money(value)})"
+                for symbol, value in portfolio.holdings.items()
+            ) or "none",
+        }
+    return context
 
 
 def ask_agent(out, question: str) -> None:
     s = st.session_state
     llm = decision_llm() if s.get("use_llm") and llm_client.available() else None
     with st.spinner("The Decision Agent is thinking..."):
-        answer, intent = answer_question(question, out.fact_sheet, s.chat, llm)
+        facts = out.fact_sheet
+        try:
+            facts = {**facts, "saved_account": saved_chat_context()}
+        except DATA_ERRORS:
+            pass
+        answer, intent = answer_question(question, facts, s.chat, llm)
     answer = answer.removesuffix(" (yes/no)")
     s.chat += [{"role": "user", "text": question}, {"role": "agent", "text": answer}]
     s.pending_change = intent if intent["kind"] != "question" else None
+
+
+def decision_message(text: str, role: str = "agent") -> None:
+    is_user = role == "user"
+    with st.chat_message(
+        "user" if is_user else "assistant",
+        avatar=":material/person:" if is_user else ":material/auto_awesome:",
+    ):
+        sender = "You" if is_user else "Decision Agent"
+        user_class = " wg-chat-user" if is_user else ""
+        markup(
+            f'<span class="wg-chat-sender{user_class}">{sender}</span>'
+            f'<p class="wg-chat-copy">{esc(text)}</p>'
+        )
 
 
 def conversation_section(out) -> None:
@@ -492,42 +570,44 @@ def conversation_section(out) -> None:
     s = st.session_state
     s.setdefault("chat", [])
     s.setdefault("pending_change", None)
-    markup('<h3 class="wg-heading">Talk to the Decision Agent</h3>')
-    st.caption(explanation_source(out))
+    with st.container(key="decision_chat"):
+        markup('<h3 class="wg-chat-heading">Talk to the Decision Agent</h3>')
+        st.caption(explanation_source(out))
 
-    with st.chat_message("assistant"):
-        st.markdown(esc(out.explanation).replace("\n", "  \n"), unsafe_allow_html=True)
-    for message in s.chat:
-        with st.chat_message("user" if message["role"] == "user" else "assistant"):
-            st.markdown(esc(message["text"]), unsafe_allow_html=True)
+        with st.container(key="decision_transcript"):
+            decision_message(INVESTMENT_TICKER.sub(
+                lambda match: investment_label(match[0]), out.explanation,
+            ))
+            for message in s.chat:
+                decision_message(message["text"], message["role"])
 
-    change = s.pending_change
-    if change:
-        yes, no = st.columns(2)
-        if yes.button("Yes, run the plan again", type="primary", width="stretch", key="confirm_change"):
-            s.profile = apply_update(s.profile, change["profile_update"])
-            s.pending_change = None
-            s.page = "run"
-            st.rerun()
-        if no.button("No, keep this plan", width="stretch", key="cancel_change"):
-            s.pending_change = None
-            s.chat.append({"role": "agent", "text": "OK, I kept the plan as it is."})
-            st.rerun()
-    else:
-        st.caption("Not clear? Ask a follow-up:")
-        asked = {m["text"] for m in s.chat if m["role"] == "user"}
-        options = [q for q in follow_ups(out.fact_sheet) if q not in asked]
-        if options:
-            cols = st.columns(len(options))
-            for i, (col, question) in enumerate(zip(cols, options)):
-                if col.button(question, key=f"follow_up_{i}", width="stretch"):
-                    ask_agent(out, question)
+        change = s.pending_change
+        if change:
+            with st.container(horizontal=True):
+                if st.button("Yes, run the plan again", type="primary", key="confirm_change"):
+                    s.profile = apply_update(s.profile, change["profile_update"])
+                    s.pending_change = None
+                    s.page = "run"
                     st.rerun()
+                if st.button("No, keep this plan", key="cancel_change"):
+                    s.pending_change = None
+                    s.chat.append({"role": "agent", "text": "OK, I kept the plan as it is."})
+                    st.rerun()
+        else:
+            asked = {message["text"] for message in s.chat if message["role"] == "user"}
+            options = [question for question in follow_ups(out.fact_sheet) if question not in asked]
+            if options:
+                st.caption("Suggested questions")
+                with st.container(key="decision_suggestions", horizontal=True):
+                    for question in options:
+                        if st.button(question, key=f"decision_follow_up_{question}"):
+                            ask_agent(out, question)
+                            st.rerun()
 
-    question = st.chat_input("Ask the Decision Agent anything about this plan, or ask for a change")
-    if question:
-        ask_agent(out, question)
-        st.rerun()
+        question = st.chat_input("Ask about this plan or request a change")
+        if question:
+            ask_agent(out, question)
+            st.rerun()
     decision_details(out)
 
 
@@ -545,7 +625,7 @@ def result_page(account: paper.Account | None) -> None:
         elif out.approved_actions:
             st.dataframe(pd.DataFrame([{
                 "Action": action.action.value.replace("_", " ").title(),
-                "Investment": action.symbol,
+                "Investment": investment_label(action.symbol),
                 "Amount (USD)": money(action.amount),
             } for action in out.approved_actions]), hide_index=True, width="stretch")
             if s.get("separate_budget") and account is not None and round(account.cash, 2) < s.profile.balance:
@@ -610,7 +690,7 @@ def monitoring_values() -> None:
         for symbol, holding in sorted(account.holdings.items()):
             quote = account.mark(symbol, quotes)
             rows.append({
-                "Investment": symbol, "Shares": f"{holding.shares:.6f}",
+                "Investment": investment_label(symbol), "Shares": f"{holding.shares:.6f}",
                 "Latest price": money(quote.price),
                 "Gain or loss": signed(portfolio.holdings[symbol] - holding.basis),
                 "Price status": quote.label(now), "Price time (UTC)": quote.at.strftime("%Y-%m-%d %H:%M"),

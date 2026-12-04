@@ -1,7 +1,5 @@
 """Live stop-loss monitor for every user's practice portfolio.
 
-Put this at wealth_investor/agents/safety_guard/monitor.py.
-
 The monitor is the ONLY writer of the guard_state table (one row per user, in
 the users database). On a timer it values each practice portfolio with the
 newest saved prices (intraday bars when the Data Agent has them, else the last
@@ -196,7 +194,7 @@ def run_forever(interval: float = 60.0, users_db: Path = USERS_DATABASE_PATH,
                 stop: threading.Event | None = None) -> None:
     """Check every user every `interval` seconds until `stop` is set.
 
-    Run it in its own process (python -m wealth_investor.agents.safety_guard.monitor)
+    Run it in its own process (python -m wealth_investor.agents.safety_guard.Monitor)
     or a daemon thread. on_halt fires once per user, when the halt first appears.
     """
 

@@ -69,6 +69,7 @@ def test_workflow_routes_blocked_plan_back_to_safety_guard(tmp_path, monkeypatch
     assert [entry.status for entry in out.revisions] == ["BLOCKED", "APPROVED"]
     assert out.revisions[0].rule == "TRANSACTION_LIMIT"
     assert [action.amount for action in out.approved_actions] == [20_000]
+    assert out.fact_sheet["cash_after_plan"] == "$80,000.00"
 
 
 def test_analysis_reads_latest_live_bar_from_pipeline_database(tmp_path, monkeypatch):

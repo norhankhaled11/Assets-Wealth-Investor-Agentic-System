@@ -6,7 +6,7 @@ from wealth_investor.agents.decision_agent import (
     ActionType, DecisionPlan, ProposedAction, UserProfile,
 )
 from wealth_investor.agents.safety_guard import GuardStatus, review_plan
-from wealth_investor.agents.safety_guard import monitor
+from wealth_investor.agents.safety_guard import Monitor as monitor
 from wealth_investor.data_agents import store as market_store
 from wealth_investor.portfolio import paper
 from wealth_investor.users import store as users_store

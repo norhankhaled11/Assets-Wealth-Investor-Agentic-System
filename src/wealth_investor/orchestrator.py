@@ -26,6 +26,7 @@ import pandas as pd
 from wealth_investor.agents.analysis_agent import run_analysis
 from wealth_investor.agents.analysis_agent.result_adapter import to_results
 from wealth_investor.agents.decision_agent import (
+    ActionType,
     PortfolioState,
     RiskLevel,
     UserProfile,
@@ -33,7 +34,7 @@ from wealth_investor.agents.decision_agent import (
     load_savings_rate,
     parse_goal,
 )
-from wealth_investor.agents.decision_agent.explanations import money, pct
+from wealth_investor.agents.decision_agent.explanations import money
 from wealth_investor.agents.decision_agent.goal_parser import (
     DEFAULT_ASSET_SHARE,
     DEFAULT_STOP_LOSS,
@@ -102,16 +103,29 @@ def stale_agents(db_path: Path) -> list[str]:
 
 # ------------------------------------------------------------------ fact sheet
 
-def build_fact_sheet(profile, plan, negotiation, debates, ratings, rec, rec_note) -> dict:
+def build_fact_sheet(profile, portfolio, plan, negotiation, debates, ratings, rec, rec_note) -> dict:
     """Display-ready facts. The LLM may only use numbers that appear here."""
 
     actions = negotiation.approved_actions if negotiation.status == "APPROVED" else []
+    cash_after_plan = portfolio.cash + sum(
+        action.amount if action.action == ActionType.SELL else -action.amount
+        for action in actions
+    )
     return {
         "summary": plan.message,
+        "cash_after_plan": money(cash_after_plan),
+        "portfolio_before_plan": {
+            "total": money(portfolio.total_value()),
+            "cash": money(portfolio.cash),
+            "savings": money(portfolio.savings),
+            "holdings": {symbol: money(value) for symbol, value in portfolio.holdings.items()},
+        },
         "profile": {
+            "goal": profile.goal,
             "risk_level": profile.risk_level.value, "balance": money(profile.balance),
             "max_per_transaction": money(profile.max_per_transaction),
-            "max_asset_share": pct(profile.max_asset_share), "stop_loss": pct(profile.stop_loss),
+            "max_asset_share": f"{profile.max_asset_share:.2%}",
+            "stop_loss": f"{profile.stop_loss:.2%}",
             "allowed_categories": profile.allowed_categories,
         },
         "actions": [{"action": a.action.value, "symbol": a.symbol, "amount": money(a.amount),
@@ -318,7 +332,7 @@ def _build_output(state: WorkflowState) -> dict:
         rec, rec_note = recommend(analysis, ratings, results, profile, portfolio,
                                   outcome.approved_actions, asset_types, savings_rate, peak)
 
-    facts = build_fact_sheet(profile, outcome.plan, outcome, debates, ratings, rec, rec_note)
+    facts = build_fact_sheet(profile, portfolio, outcome.plan, outcome, debates, ratings, rec, rec_note)
     text = explain(facts, llm)
 
     output = DecisionOutput(
