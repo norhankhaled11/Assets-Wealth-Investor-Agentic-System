@@ -94,6 +94,9 @@ def template_explanation(facts: dict) -> str:
 
     lines.append(f"Safety Guard result: {facts.get('guard_status', 'unknown')}.")
 
+    for item in facts.get("asset_recommendations", []):
+        lines.append(f"- Recommended outside your settings: {item['explanation']}")
+
     if facts.get("recommendation"):
         lines.append(facts["recommendation"]["explanation"]
                      + " Say \"accept the recommendation\" to re-run with it.")
@@ -111,8 +114,9 @@ def explain(facts: dict, llm: LLM | None = None) -> str:
         return fallback
 
     prompt = ("Explain this investment plan to the user in 120-200 words: what to do, why "
-              "(mention the debate ratings that mattered), what the Safety Guard changed, and "
-              "the outside-constraint recommendation if there is one. Use only numbers that "
+              "(mention the debate ratings that mattered), what the Safety Guard changed, any "
+              "asset recommendations (assets the user's settings left out that score better), "
+              "and the outside-constraint recommendation if there is one. Use only numbers that "
               "appear in the JSON, written exactly the same way.\n\nFACTS JSON:\n"
               + json.dumps(facts, ensure_ascii=False))
     try:
@@ -143,6 +147,13 @@ def detect_intent(question: str, facts: dict) -> dict:
 
     low = question.lower()
     allowed = list(facts.get("profile", {}).get("allowed_categories", []))
+
+    asset_recs = {r["symbol"]: r for r in facts.get("asset_recommendations", [])}
+    named = [s for s in mentioned_symbols(low) if s in asset_recs]
+    if named and re.search(r"\baccept\b|\bapply\b|\ballow\b|\binclude\b|\badd\b|go with", low):
+        rec = asset_recs[named[0]]
+        return {"kind": "accept_asset_recommendation", "profile_update": rec["profile_update"],
+                "confirm": f"Re-run the plan with {rec['constraint_change']} to add {named[0]}?"}
 
     if re.search(r"\baccept\b|\bapply\b|go with (the|your) recommendation", low) \
             and facts.get("recommendation"):
@@ -193,10 +204,14 @@ def template_answer(question: str, facts: dict) -> str:
         if debate:
             text += (f" (Bull {debate['bull_score']} vs Bear {debate['bear_score']}; "
                      f"key points: {debate['deciding']})")
+        recommended = next((r for r in facts.get("asset_recommendations", [])
+                            if r.get("symbol") == symbol), None)
         if action:
             text += f". Plan: {action['reason']}"
         elif symbol in facts.get("skipped", {}):
             text += f". Not bought: {facts['skipped'][symbol]}"
+        if recommended:
+            text += f". Recommendation: {recommended['explanation']}"
         parts.append(text + ".")
     return "\n".join(parts)
 

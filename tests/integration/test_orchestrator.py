@@ -26,9 +26,13 @@ def run(user="moderate", **kwargs):
 
 def test_full_pipeline_offline(tmp_path):
     db = tmp_path / "run.sqlite3"
-    out = run(db_path=db)
+    progress = []
+    out = run(db_path=db, on_progress=lambda stage, status: progress.append((stage, status)))
 
     assert out.guard_status == "APPROVED"
+    assert [stage for stage, _ in progress] == ["data", "analysis", "risk", "debate", "decision", "guard"]
+    assert [status for _, status in progress[:4]] == ["completed"] * 4
+    assert progress[-1] == ("guard", "approved")
     assert {d.symbol for d in out.debates} == set(TYPES)
     assert out.ratings and out.explanation
     assert sum(a.amount for a in out.approved_actions
@@ -97,6 +101,19 @@ def test_halted_portfolio_proposes_nothing(tmp_path):
               db_path=tmp_path / "r.sqlite3")
     assert out.approved_actions == []
     assert out.recommendation is None
+    report = out.asset_recommendations
+    assert report is None or report.recommendations == []
+
+
+def test_recommendation_agent_runs_after_the_decision_agent(tmp_path):
+    out = run(db_path=tmp_path / "r.sqlite3")
+
+    report = out.asset_recommendations
+    assert report is not None and report.note
+    assert "asset_recommendations" in out.fact_sheet
+    for rec in report.recommendations:
+        assert rec.symbol not in report.picked
+        assert rec.passed_safety_guard and rec.requires_confirmation
 
 
 def test_llm_explanation_with_invented_numbers_falls_back(tmp_path, monkeypatch):
