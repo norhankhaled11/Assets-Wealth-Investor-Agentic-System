@@ -18,7 +18,8 @@ from wealth_investor.agents.decision_agent import PortfolioState
 from wealth_investor.agents.decision_agent.goal_parser import extract_goal
 from wealth_investor.agents.decision_agent.explanations import money
 from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
-from wealth_investor.orchestrator import run_pipeline
+from wealth_investor.orchestrator import build_workflow, run_pipeline
+from wealth_investor.pipeline.workflow_graph import workflow_dot
 from wealth_investor.portfolio import paper
 from wealth_investor import users
 
@@ -356,6 +357,8 @@ def result_page(account: paper.Account | None) -> None:
             st.text(out.explanation)
             for warning in out.warnings:
                 st.caption(warning)
+    with st.expander("Agent workflow"):
+        st.graphviz_chart(workflow_dot(build_workflow()))
     if st.button("Revise my goal", type="tertiary"):
         s.page = "goal"
         st.rerun()
