@@ -68,21 +68,10 @@ def profile_for(risk: str, balance: float) -> UserProfile:
 
 
 def load_prices(db_path: Path, offline: bool, warnings: list[str]) -> pd.DataFrame:
-    """Daily history: download (and cache in SQLite), else the cached copy."""
+    """Use the Data Agent's completed daily history for forecasting."""
+    from wealth_investor.agents.analysis_agent.data_sources import load_historical_data
 
-    if not offline:
-        try:
-            from wealth_investor.agents.analysis_agent.data_sources import load_historical_data
-            history = load_historical_data()
-            try:
-                store.save_history(history, db_path)
-            except Exception as error:
-                warnings.append(f"Could not cache daily history: {error}")
-            return history
-        except Exception as error:
-            warnings.append(f"Daily history download failed ({type(error).__name__}); "
-                            "using the cached copy.")
-    return store.load_history(db_path)
+    return load_historical_data(db_path, refresh=not offline, warnings=warnings)
 
 
 def stale_agents(db_path: Path) -> list[str]:
