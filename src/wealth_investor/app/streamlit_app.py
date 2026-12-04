@@ -153,6 +153,7 @@ def sign_in_page() -> None:
                 st.error("Wrong username or password.")
             else:
                 s.user = user
+                s.page = "profile"
                 st.rerun()
     with create, st.form("create_account_form"):
         name = st.text_input("Username", key="new_name",
@@ -166,6 +167,7 @@ def sign_in_page() -> None:
                 return
             try:
                 s.user = users.create_user(name, password)
+                s.page = "profile"
             except ValueError as error:
                 st.error(str(error))
                 return
@@ -230,11 +232,7 @@ def goal_page() -> None:
         st.rerun()
 
 
-def review_page() -> None:
-    s = st.session_state
-    profile = s.profile
-    heading("What we understood")
-    st.text(profile.goal)
+def settings_list(profile, note: str = "From your goal") -> str:
     settings = (
         ("Investment budget", money(profile.balance)),
         ("Risk level", profile.risk_level.value.title()),
@@ -245,9 +243,18 @@ def review_page() -> None:
     )
     rows = []
     for label, value in settings:
+        suffix = f" &middot; {esc(note)}" if note else ""
         rows.append(f'<li class="wg-row"><strong>{esc(label)}</strong>'
-                    f'<span class="wg-status">{esc(value)} &middot; From your goal</span></li>')
-    markup('<ul class="wg-summary">' + "".join(rows) + '</ul>')
+                    f'<span class="wg-status">{esc(value)}{suffix}</span></li>')
+    return '<ul class="wg-summary">' + "".join(rows) + '</ul>'
+
+
+def review_page() -> None:
+    s = st.session_state
+    profile = s.profile
+    heading("What we understood")
+    st.text(profile.goal)
+    markup(settings_list(profile))
     submitted = st.button("Run my plan", type="primary", width="stretch")
     if st.button("Back to my goal", type="tertiary"):
         s.page = "goal"
@@ -432,11 +439,75 @@ def monitor_page() -> None:
         st.rerun()
 
 
+def go(page: str, goal: str | None = None) -> None:
+    """Button callback: switch page; a goal string (even empty) refills the goal box."""
+    st.session_state.page = page
+    if goal is not None:
+        st.session_state.saved_goal = goal
+
+
+def short_date(stamp: str | None) -> str:
+    return "-" if not stamp else pd.Timestamp(stamp).strftime("%d %b %Y")
+
+
+def profile_page(account: paper.Account | None) -> None:
+    s = st.session_state
+    try:
+        summary = users.account_summary(user_id())
+        last = users.latest_goal(user_id())
+    except DATA_ERRORS as error:
+        st.error(f"Your profile could not be loaded. {error}")
+        return
+
+    heading(f"Hi, {s.user.username}")
+    st.caption(f"Member since {short_date(summary['created_at'])}")
+    a, b = st.columns(2)
+    a.button("Add a new goal", type="primary", width="stretch", on_click=go, args=("goal", ""))
+    b.button("View my portfolio", width="stretch", on_click=go, args=("monitor",),
+             disabled=account is None,
+             help=None if account is not None else "Apply a practice plan first to start a portfolio.")
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Goals saved", summary["goals"])
+    c2.metric("Plans run", summary["plans"])
+    c3.metric("Plans applied", summary["applied"])
+
+    markup('<h3 class="wg-heading">Your practice portfolio</h3>')
+    if account is None:
+        st.info("No practice portfolio yet. Add a goal, run the plan and apply it to start one.")
+    else:
+        try:
+            _, portfolio, _, _ = portfolio_snapshot(account)
+        except DATA_ERRORS as error:
+            st.error(f"Could not value your portfolio. {error}")
+        else:
+            total = portfolio.total_value()
+            invested = sum(portfolio.holdings.values())
+            p1, p2, p3, p4 = st.columns(4)
+            p1.metric("Total value", money(total), signed(total - account.initial_cash))
+            p2.metric("Cash", money(portfolio.cash))
+            p3.metric("Savings", money(portfolio.savings))
+            p4.metric("Invested", money(invested))
+            if portfolio.holdings:
+                st.caption("Holding " + ", ".join(sorted(portfolio.holdings)))
+
+    markup('<h3 class="wg-heading">Your current goal</h3>')
+    if last is None:
+        st.info("You have not saved a goal yet.")
+    else:
+        goal, saved = last
+        st.text(goal)
+        markup(settings_list(saved, note=""))
+        st.button("Plan again with this goal", type="tertiary", on_click=go, args=("goal", goal))
+
+    plan_history_section()
+
+
 def main() -> None:
     st.set_page_config(page_title="WealthGuard", page_icon=":material/shield:", layout="centered")
     markup(STYLE)
     s = st.session_state
-    s.setdefault("page", "goal")
+    s.setdefault("page", "profile")
     if s.get("user") is None:
         markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
                '<span class="wg-mode">Simulation</span></div>')
@@ -451,12 +522,13 @@ def main() -> None:
     with brand:
         markup('<div class="wg-brand"><i aria-hidden="true">W</i>WealthGuard'
                '<span class="wg-mode">Simulation</span></div>')
-    if account is not None and s.page == "goal" and link.button("View portfolio", type="tertiary"):
-        s.page = "monitor"
-        st.rerun()
+    if s.page != "profile":
+        link.button("My profile", type="tertiary", on_click=go, args=("profile",))
     who.button(f"Sign out {s.user.username}", type="tertiary", on_click=sign_out)
 
-    if s.page == "goal":
+    if s.page == "profile":
+        profile_page(account)
+    elif s.page == "goal":
         goal_page()
     elif s.page == "review":
         review_page()

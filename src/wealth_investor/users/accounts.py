@@ -129,6 +129,19 @@ def _adopt_legacy_portfolio(db: sqlite3.Connection, user_id: int, legacy_path: P
         old.close()
 
 
+def account_summary(user_id: int, path: Path = USERS_DATABASE_PATH) -> dict:
+    """Dates and activity counts for the profile page."""
+
+    with connect(path) as db:
+        created, last_login = db.execute(
+            "SELECT created_at, last_login_at FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        goals = db.execute("SELECT COUNT(*) FROM user_goals WHERE user_id = ?", (user_id,)).fetchone()[0]
+        plans, applied = db.execute(
+            "SELECT COUNT(*), COUNT(applied_at) FROM plan_runs WHERE user_id = ?", (user_id,)).fetchone()
+    return {"created_at": created, "last_login_at": last_login,
+            "goals": goals, "plans": plans, "applied": applied}
+
+
 # ------------------------------------------------------------------ goals
 
 def save_goal(user_id: int, goal: str, profile: UserProfile,

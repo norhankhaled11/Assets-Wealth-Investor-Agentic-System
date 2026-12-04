@@ -6,7 +6,7 @@ import pytest
 from wealth_investor.agents.decision_agent import ActionType, ProposedAction, UserProfile
 from wealth_investor.portfolio import paper
 from wealth_investor.users import (
-    authenticate, create_user, latest_goal, mark_applied, plan_history, record_plan, save_goal,
+    account_summary, authenticate, create_user, latest_goal, mark_applied, plan_history, record_plan, save_goal,
 )
 from wealth_investor.users.store import connect
 
@@ -56,6 +56,9 @@ def test_goals_and_plan_history_are_per_user(tmp_path):
     history = plan_history(alice, path=path)
     assert history.loc[0, "trades"] == 1 and bool(history.loc[0, "applied"])
     assert plan_history(bob, path=path).empty
+    summary = account_summary(alice, path)
+    assert (summary["goals"], summary["plans"], summary["applied"]) == (2, 1, 1)
+    assert account_summary(bob, path)["plans"] == 0
 
 
 def _legacy_market_db(path):
