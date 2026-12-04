@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from wealth_investor.agents.decision_agent import PortfolioState
 from wealth_investor.agents.decision_agent.goal_parser import extract_goal
 from wealth_investor.agents.decision_agent.explanations import money
+from wealth_investor.agents.safety_guard import monitor
 from wealth_investor.agents.safety_guard.safety_guard import stop_loss_triggered
 from wealth_investor.orchestrator import build_workflow, run_pipeline
 from wealth_investor.pipeline.workflow_graph import workflow_dot
@@ -183,10 +185,28 @@ def sign_out() -> None:
         del st.session_state[key]
 
 
+@st.cache_resource
+def start_stop_loss_monitor() -> threading.Event:
+    """Start the live stop-loss monitor once per server, in a background thread."""
+    stop = threading.Event()
+    threading.Thread(target=monitor.run_forever, kwargs={"interval": 30.0, "stop": stop},
+                     name="stop-loss-monitor", daemon=True).start()
+    return stop
+
+
 def portfolio_snapshot(account: paper.Account) -> tuple[dict, PortfolioState, pd.DataFrame, float]:
+    """Quotes, portfolio, value history and peak, with the monitor's halt applied.
+
+    While the monitor holds a guard state for this user, its peak is used (it is
+    reset when the user resumes trading); otherwise the highest saved value.
+    """
     quotes = paper.saved_quotes()
     history, peak = paper.observe(user_id(), account, quotes)
-    return quotes, account.portfolio(quotes), history, peak
+    guard = monitor.guard_state(user_id())
+    if guard is not None:
+        peak = guard.peak_value
+    halted = bool(guard and guard.halted)
+    return quotes, account.portfolio(quotes, halted=halted), history, peak
 
 
 def goal_page() -> None:
@@ -317,8 +337,11 @@ def apply_plan(account: paper.Account | None) -> None:
         if account is None:
             # An approved cash-only plan becomes a portfolio only when the user applies it.
             paper.start(user_id(), s.profile.balance)
+        guard = monitor.guard_state(user_id())
         paper.apply_plan(user_id(), s.batch, s.revision, out.plan, out.approved_actions,
-                         s.profile, paper.saved_quotes())
+                         s.profile, paper.saved_quotes(),
+                         halted=bool(guard and guard.halted),
+                         peak=guard.peak_value if guard else None)
         users.mark_applied(user_id(), s.batch)
     except DATA_ERRORS as error:
         st.error(f"Practice trades could not be recorded. {error}")
@@ -388,7 +411,20 @@ def monitoring_values() -> None:
     b.metric("Gain or loss from sales", signed(account.realized))
 
     profile = st.session_state.get("last_profile")
-    if profile and stop_loss_triggered(portfolio, profile, peak):
+    if portfolio.trading_halted:
+        guard = monitor.guard_state(user_id())
+        since = f" since {short_date(guard.halted_at)}" if guard and guard.halted_at else ""
+        st.error(f"Trading halted by the live stop-loss{since}. The portfolio fell "
+                 f"{(peak - total) / peak:.1%} from its peak of {money(peak)}. "
+                 "No practice trades can be applied until you resume.")
+        if st.button("Resume trading", key="resume_trading", type="primary"):
+            try:
+                monitor.resume_trading(user_id())
+            except (LookupError, *DATA_ERRORS) as error:
+                st.error(f"Trading could not be resumed. {error}")
+            else:
+                st.rerun(scope="app")
+    elif profile and stop_loss_triggered(portfolio, profile, peak):
         st.warning(f"Trading halted at the {profile.stop_loss:.1%} stop-loss limit. "
                    f"Current decline from peak: {(peak - total) / peak:.1%}.")
 
@@ -509,6 +545,7 @@ def profile_page(account: paper.Account | None) -> None:
 def main() -> None:
     st.set_page_config(page_title="WealthGuard", page_icon=":material/shield:", layout="centered")
     markup(STYLE)
+    start_stop_loss_monitor()
     s = st.session_state
     s.setdefault("page", "profile")
     if s.get("user") is None:

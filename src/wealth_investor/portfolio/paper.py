@@ -190,7 +190,7 @@ def _record_value(db, user_id: int, value: float) -> None:
 def apply_plan(
     user_id: int, batch: str, revision: int, plan: DecisionPlan, actions: list[ProposedAction],
     profile: UserProfile, quotes: dict[str, Quote], *, halted: bool = False,
-    path: Path = USERS_DATABASE_PATH,
+    peak: float | None = None, path: Path = USERS_DATABASE_PATH,
 ) -> bool:
     """Replay an approved recommendation once, with a fresh safety check."""
     with connect(path) as db:
@@ -203,7 +203,9 @@ def apply_plan(
             raise ValueError("The practice portfolio changed. Run the agents again.")
         portfolio = account.portfolio(quotes, halted=halted)
         report = review_plan(plan.model_copy(update={"actions": actions}), profile, portfolio,
-                             load_asset_types(), _peak(db, user_id, account, portfolio.total_value()))
+                             load_asset_types(),
+                             max(peak, portfolio.total_value()) if peak is not None
+                             else _peak(db, user_id, account, portfolio.total_value()))
         if report.status != GuardStatus.APPROVED or report.trading_halted:
             raise ValueError(report.message)
 
